@@ -1,4 +1,4 @@
-import { createResourceFilter } from './page-resources.js?v=1.6.0';
+import { createResourceFilter } from './page-resources.js?v=1.6.1';
 
 // pdf-lib traverses every child before returning a page count, even shared subtrees.
 export function validatePageTree(doc) {

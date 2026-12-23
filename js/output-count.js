@@ -1,5 +1,5 @@
-import { parsePageRangeSelection } from './page-range.js?v=1.6.0';
-import { needsDuplexPadding } from './output-pages.js?v=1.6.0';
+import { parsePageRangeSelection } from './page-range.js?v=1.6.1';
+import { needsDuplexPadding } from './output-pages.js?v=1.6.1';
 
 /**
  * Pages each card contributes to the merged output, in order. Returns null

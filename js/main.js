@@ -3,18 +3,18 @@
  * @author BRADSEC
  */
 
-import { handleFileInputChange, handleDropArea, resetFiles, updateButtonVisibility, initializeDragManager, addBlankPage } from './file-handling.js?v=1.6.0';
-import { convertToPDF, validatePageNumberStart, validatePageNumberTemplate, validateTextTemplate, validateTextOverlap, validateTextMargin, validateImageMargins } from './pdf-processing.js?v=1.6.0';
-import { parsePageNumberTemplate, formatPageNumber, parsePageNumberStart, needsNumberingStart, parseTextMargin } from './output-pages.js?v=1.6.0';
-import { parseTextColor, displayFlashMessage } from './utils.js?v=1.6.0';
-import { initWatermarkControls } from './watermark.js?v=1.6.0';
-import { DOMCache } from './dom-cache.js?v=1.6.0';
-import { initializePaperSizeSelect } from './paper-size.js?v=1.6.0';
-import { initializeSettingsAccordion } from './settings-accordion.js?v=1.6.0';
-import { initializeOutputPreview } from './output-preview.js?v=1.6.0';
-import { initializeTemplateHelp, SAMPLE_SOURCE } from './template-help.js?v=1.6.0';
-import { resetSettings, initializeSettingsNotice } from './settings-reset.js?v=1.6.0';
-import { getTextStyle } from './text-style.js?v=1.6.0';
+import { handleFileInputChange, handleDropArea, resetFiles, updateButtonVisibility, initializeDragManager, addBlankPage } from './file-handling.js?v=1.6.1';
+import { convertToPDF, validatePageNumberStart, validatePageNumberTemplate, validateTextTemplate, validateTextOverlap, validateTextMargin, validateImageMargins } from './pdf-processing.js?v=1.6.1';
+import { parsePageNumberTemplate, formatPageNumber, parsePageNumberStart, needsNumberingStart, parseTextMargin } from './output-pages.js?v=1.6.1';
+import { parseTextColor, displayFlashMessage } from './utils.js?v=1.6.1';
+import { initWatermarkControls } from './watermark.js?v=1.6.1';
+import { DOMCache } from './dom-cache.js?v=1.6.1';
+import { initializePaperSizeSelect } from './paper-size.js?v=1.6.1';
+import { initializeSettingsAccordion } from './settings-accordion.js?v=1.6.1';
+import { initializeOutputPreview } from './output-preview.js?v=1.6.1';
+import { initializeTemplateHelp, SAMPLE_SOURCE } from './template-help.js?v=1.6.1';
+import { resetSettings, initializeSettingsNotice } from './settings-reset.js?v=1.6.1';
+import { getTextStyle } from './text-style.js?v=1.6.1';
 
 // Application constants
 const APP_CONFIG = {

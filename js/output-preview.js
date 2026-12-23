@@ -4,12 +4,12 @@
  * the preview is the real output; only the viewed page is built.
  */
 
-import { buildOutputDocument, describeUnsupportedText, getOutputSettingsProblem, isDuplexPaddingEnabled } from './pdf-processing.js?v=1.6.0';
-import { renderOutputPages } from './pdf-thumbnail.js?v=1.6.0';
-import { countOutputPages } from './output-count.js?v=1.6.0';
-import { getSelectedPaperSizePoints } from './paper-size.js?v=1.6.0';
-import { selectedFiles } from './file-handling.js?v=1.6.0';
-import { clampViewerZoom, cappedRenderScale, anchorScroll } from './output-viewer-math.js?v=1.6.0';
+import { buildOutputDocument, describeUnsupportedText, getOutputSettingsProblem, isDuplexPaddingEnabled } from './pdf-processing.js?v=1.6.1';
+import { renderOutputPages } from './pdf-thumbnail.js?v=1.6.1';
+import { countOutputPages } from './output-count.js?v=1.6.1';
+import { getSelectedPaperSizePoints } from './paper-size.js?v=1.6.1';
+import { selectedFiles } from './file-handling.js?v=1.6.1';
+import { clampViewerZoom, cappedRenderScale, anchorScroll } from './output-viewer-math.js?v=1.6.1';
 
 const DEBOUNCE_MS = 300;
 const DESKTOP_QUERY = '(min-width: 1024px)';
