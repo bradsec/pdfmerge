@@ -3,20 +3,20 @@
  * @author BRADSEC
  */
 
-import { createIcon } from './icons.js?v=1.5.0';
+import { createIcon } from './icons.js?v=1.5.1';
 import { 
     getFormattedCurrentDate, 
     displayFlashMessage, 
     formatFileSize, 
     parseTextColor,
     isMobileDevice 
-} from './utils.js?v=1.5.0';
-import { resizeImageAndConvertToJPEG } from './image-processing.js?v=1.5.0';
-import { getSelectedPaperSizePoints } from './paper-size.js?v=1.5.0';
-import { parsePageRangeSelection } from './page-range.js?v=1.5.0';
-import { createPageCopy, pruneOutput, resolvePageLinks, validatePageTree } from './pdf-copy.js?v=1.5.0';
-import { planOutputPages } from './output-count.js?v=1.5.0';
-import { needsDuplexPadding, formatPageNumber, parseExifDateTime, getTextPlacement, getTextBox, parsePageNumberStart, parsePageNumberTemplate, parseTextMargin, mmToPt, fitPageNumberSize, truncateLabel, getTextOverlap, needsNumberingStart, shouldDrawOnPage, getImagePageMargins, getImagePlacement } from './output-pages.js?v=1.5.0';
+} from './utils.js?v=1.5.1';
+import { resizeImageAndConvertToJPEG } from './image-processing.js?v=1.5.1';
+import { getSelectedPaperSizePoints } from './paper-size.js?v=1.5.1';
+import { parsePageRangeSelection } from './page-range.js?v=1.5.1';
+import { createPageCopy, pruneOutput, resolvePageLinks, validatePageTree } from './pdf-copy.js?v=1.5.1';
+import { planOutputPages } from './output-count.js?v=1.5.1';
+import { needsDuplexPadding, formatPageNumber, parseExifDateTime, getTextPlacement, getTextBox, parsePageNumberStart, parsePageNumberTemplate, parseTextMargin, mmToPt, fitPageNumberSize, truncateLabel, getTextOverlap, needsNumberingStart, shouldDrawOnPage, getImagePageMargins, getImagePlacement } from './output-pages.js?v=1.5.1';
 
 import { 
     selectedFiles, 
@@ -28,12 +28,12 @@ import {
     updateDropAreaState,
     hasPendingImports,
     validatePageRanges
-} from './file-handling.js?v=1.5.0';
+} from './file-handling.js?v=1.5.1';
 
-import { addWatermarkToPage, addImageWatermarkToPage, compensateWatermarkDrawForPageTransform, embedWatermarkImage, getWatermarkOptions, getWatermarkType, hasWatermarkImage } from './watermark.js?v=1.5.0';
-import { drawStyledText, getTextStyle } from './text-style.js?v=1.5.0';
-import { openSettingFor } from './settings-accordion.js?v=1.5.0';
-import { DOMCache } from './dom-cache.js?v=1.5.0';
+import { addWatermarkToPage, addImageWatermarkToPage, compensateWatermarkDrawForPageTransform, embedWatermarkImage, getWatermarkOptions, getWatermarkType, hasWatermarkImage } from './watermark.js?v=1.5.1';
+import { drawStyledText, getTextStyle } from './text-style.js?v=1.5.1';
+import { openSettingFor } from './settings-accordion.js?v=1.5.1';
+import { DOMCache } from './dom-cache.js?v=1.5.1';
 
 // PDF Processing constants
 const PDF_CONFIG = {

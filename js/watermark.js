@@ -1,7 +1,7 @@
-import { hexToRgb } from './utils.js?v=1.5.0';
-import { DOMCache } from './dom-cache.js?v=1.5.0';
-import { getSelectedPaperSizePoints } from './paper-size.js?v=1.5.0';
-import { drawStyledText, getTextStyle } from './text-style.js?v=1.5.0';
+import { hexToRgb } from './utils.js?v=1.5.1';
+import { DOMCache } from './dom-cache.js?v=1.5.1';
+import { getSelectedPaperSizePoints } from './paper-size.js?v=1.5.1';
+import { drawStyledText, getTextStyle } from './text-style.js?v=1.5.1';
 
 function getPageContentBounds(page) {
     const pageSize = page.getSize();

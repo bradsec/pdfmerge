@@ -1,6 +1,6 @@
-import * as pdfjsLib from './vendor/pdf.min.mjs?v=1.5.0';
+import * as pdfjsLib from './vendor/pdf.min.mjs?v=1.5.1';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs?v=1.5.0', import.meta.url).href;
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs?v=1.5.1', import.meta.url).href;
 
 // The Content Security Policy blocks WebAssembly, so fax, JBIG2 and JPEG 2000
 // images need the JavaScript decoders.
