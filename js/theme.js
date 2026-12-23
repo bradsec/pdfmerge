@@ -3,7 +3,7 @@
  * @author BRADSEC
  */
 
-import { DOMCache } from './dom-cache.js?v=1.4.0';
+import { DOMCache } from './dom-cache.js?v=1.5.0';
 
 // Theme constants
 const THEMES = {
