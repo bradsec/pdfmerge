@@ -1,4 +1,4 @@
-import { showToast } from './toast.js?v=1.5.1';
+import { showToast } from './toast.js?v=1.6.0';
 
 /**
  * Formats file size from bytes to human-readable format

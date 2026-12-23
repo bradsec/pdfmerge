@@ -1,4 +1,4 @@
-import { DOMCache } from './dom-cache.js?v=1.5.1';
+import { DOMCache } from './dom-cache.js?v=1.6.0';
 
 const PAPER_DIMENSIONS_MM = {
     A0: [841, 1189],
