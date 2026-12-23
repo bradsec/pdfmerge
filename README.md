@@ -107,7 +107,7 @@ If pdfmerge is useful to you, please consider starring the repository to help ot
 ## Credits and Third-Party Licensing
 
 - **[pdf-lib](https://pdf-lib.js.org/)** v1.17.1 by Andrew Dillon | [MIT License](https://opensource.org/licenses/MIT)
-- **[PDF.js](https://mozilla.github.io/pdf.js/)** v4.10.38 by Mozilla | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+- **[PDF.js](https://mozilla.github.io/pdf.js/)** v6.5.438 (legacy build) by Mozilla | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Image decoder licences are in `js/vendor/pdfjs/`
 - **[exif-js](https://github.com/exif-js/exif-js)** v2.3.0 | [MIT License](https://opensource.org/licenses/MIT)
 - **[fontkit](https://github.com/foliojs/fontkit)** v1.1.1 | [MIT License](https://opensource.org/licenses/MIT)
 - **Roboto Font** by Christian Robertson | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)

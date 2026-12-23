@@ -2,6 +2,10 @@ import * as pdfjsLib from './vendor/pdf.min.mjs?v=1.5.0';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs?v=1.5.0', import.meta.url).href;
 
+// The Content Security Policy blocks WebAssembly, so fax, JBIG2 and JPEG 2000
+// images need the JavaScript decoders.
+const DECODER_OPTIONS = { wasmUrl: new URL('./vendor/pdfjs/', import.meta.url).href, useWasm: false };
+
 /**
  * Detects encrypted PDFs. Files with only an owner password open in viewers
  * without a prompt, but pdf-lib cannot decrypt them either: their pages would
@@ -14,7 +18,7 @@ export async function isPdfEncrypted(file) {
     let task;
     try {
         const data = await file.arrayBuffer();
-        task = pdfjsLib.getDocument({ data });
+        task = pdfjsLib.getDocument({ data, ...DECODER_OPTIONS });
         const pdf = await task.promise;
         const { info } = await pdf.getMetadata();
         return Boolean(info?.EncryptFilterName);
@@ -31,7 +35,7 @@ export async function isPdfEncrypted(file) {
 
 export async function renderPdfThumbnail(file, height = 80) {
     const arrayBuffer = await file.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+    const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer, ...DECODER_OPTIONS });
     try {
         const pdf = await loadingTask.promise;
         const page = await pdf.getPage(1);
@@ -61,7 +65,7 @@ export async function renderPdfThumbnail(file, height = 80) {
  *   or a fixed scale (points to CSS pixels) shared across renders
  */
 export async function renderOutputPages(bytes, sizing, signal) {
-    const loadingTask = pdfjsLib.getDocument({ data: bytes });
+    const loadingTask = pdfjsLib.getDocument({ data: bytes, ...DECODER_OPTIONS });
     const cancel = () => { void loadingTask.destroy().catch(() => {}); };
     signal?.addEventListener('abort', cancel, { once: true });
     try {
