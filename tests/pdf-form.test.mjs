@@ -179,10 +179,28 @@ test('a field whose type and value are only on its widget is kept', async () => 
     assert.equal(field.lookup(key('V')).decodeText(), 'typed');
 });
 
-test('a link that opens a page through a script keeps its action', async () => {
+test('no annotation keeps a script, but a script that only opens a page becomes a link', async () => {
+    const script = text => ({ S: 'JavaScript', JS: PDFString.of(text) });
+    const open = 'app.launchURL("https://a.example/x?y=1", true);';
+    const actions = [script(open), script(`${open} this.getField("who")`), script('app.launchURL("https://a.example/" + this.getField("who").value)'),
+        script('app.launchURL("javascript:x")'), { S: 'Rendition', OP: 0, JS: PDFString.of('x') }];
     const doc = await PDFDocument.create();
-    doc.addPage().node.addAnnot(doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [1, 1, 9, 9],
-        A: { S: 'JavaScript', JS: PDFString.of('app.launchURL("https://a.example")') } })));
+    const page = doc.addPage();
+    for (const A of actions) page.node.addAnnot(doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [1, 1, 9, 9], A })));
     const merged = await merge(card(await doc.save()));
-    assert.ok(merged.getPage(0).node.Annots().lookup(0).has(key('A')));
+    const kept = merged.getPage(0).node.Annots().asArray().map(ref => merged.context.lookup(ref).lookup(key('A')));
+    assert.equal(kept[0].lookup(key('S')), key('URI'));
+    assert.equal(kept[0].lookup(key('URI')).decodeText(), 'https://a.example/x?y=1');
+    assert.deepEqual(kept.slice(1, 4), [undefined, undefined, undefined]);
+    assert.ok(!kept[4].has(key('JS')));
+});
+
+test('a text style cannot break out of its string', async () => {
+    const DA = PDFLib.PDFHexString.fromText('/F 9 Tf \u0129 /Injected (x) \u0128');
+    const [field] = fieldsOf(await merge(card(await rawForm([{ FT: 'Tx', T: PDFString.of('t'), DA, widgets: [{ DA }] }]))));
+    const [widget] = field.lookup(key('Kids')).asArray().map(ref => field.context.lookup(ref));
+    for (const dict of [field, widget]) {
+        assert.ok(!dict.has(key('Injected')));
+        assert.equal(dict.lookup(key('DA')).decodeText(), '/F 9 Tf ? /Injected (x) ?');
+    }
 });

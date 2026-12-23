@@ -43,7 +43,8 @@ export function buildForm(cards, output) {
         const resources = form.lookup(key('DR'));
         const sourceFonts = resources instanceof PDFDict ? resources.lookup(key('Font')) : null;
         const renamed = new Map();
-        const appearance = value => PDFString.of(value.decodeText().replace(/[\\()]/g, '\\$&').replace(/\/([^\s/]+)(?=\s+[-+.\d]+\s+Tf)/g, (_, name) => {
+        // PDFString keeps only the low byte, so U+0129 would become an unescaped ')'.
+        const appearance = value => PDFString.of(value.decodeText().replace(/[\u0100-\uffff]/g, '?').replace(/[\\()]/g, '\\$&').replace(/\/([^\s/]+)(?=\s+[-+.\d]+\s+Tf)/g, (_, name) => {
             if (!renamed.has(name)) {
                 // A name this file does not define must not pick up another file's font.
                 const unique = uniqueName(name, fontNames);

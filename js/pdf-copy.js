@@ -68,9 +68,15 @@ function isPageOwned(obj) {
         ((title instanceof PDFString || title instanceof PDFHexString) && get('Kids') instanceof PDFArray);
 }
 
-// Article threads are not kept, so a jump to one has no target. The others act
-// on a whole form, which after a merge holds the fields of every file.
-const DROPPED_ACTIONS = ['Thread', 'SubmitForm', 'ResetForm', 'ImportData'];
+// Article threads are not kept, so a jump to one has no target. The others can
+// reach the whole form, which after a merge holds the fields of every file.
+const DROPPED_ACTIONS = ['Thread', 'SubmitForm', 'ResetForm', 'ImportData', 'JavaScript'];
+
+// The address when a script does nothing but open one web page.
+function scriptedLink(action) {
+    const script = action.lookup(key('JS'))?.decodeText?.() ?? '';
+    return /^\s*app\.launchURL\(\s*(["'])(https?:\/\/[^"'\\\s()\u0080-\uffff]+)\1\s*(?:,\s*(?:true|false)\s*)?\)\s*;?\s*$/.exec(script)?.[2];
+}
 
 // Page and annotation references are local to a card. Copy only their owned
 // data, then reconnect links once all successful cards have their final refs.
@@ -128,10 +134,13 @@ export function createPageCopy(source, output) {
             const action = annot.lookup(key('A'));
             const type = action instanceof PDFDict ? action.lookup(key('S')) : null;
             const goTo = type === key('GoTo');
-            const isButtonScript = type === key('JavaScript') && annot.lookup(key('Subtype')) === key('Widget');
-            if (type && !goTo && !isButtonScript && !DROPPED_ACTIONS.some(name => type === key(name))) {
+            const address = type === key('JavaScript') ? scriptedLink(action) : null;
+            if (address) {
+                clean.set(key('A'), context.obj({ S: 'URI', URI: PDFLib.PDFString.of(address) }));
+            } else if (type && !goTo && !DROPPED_ACTIONS.some(name => type === key(name))) {
                 const copy = action.clone();
-                copy.delete(key('Next'));
+                // Media actions can carry a script of their own.
+                for (const name of ['Next', 'JS']) copy.delete(key(name));
                 clean.set(key('A'), copy);
             }
             const copy = copier.copy(clean);

@@ -79,7 +79,7 @@ Example: `Page {n} of {total} - {date:D MMM YYYY}`
 
 ## Known limitations
 
-- Form fields stay fillable, but form scripts, calculations, submit and reset buttons, XFA forms, and digital signatures are not kept. If files share field names, later ones are renamed.
+- Form fields stay fillable, but scripts, calculations, submit and reset buttons, XFA forms, and digital signatures are not kept. If files share field names, later ones are renamed.
 - Content hidden by a PDF's crop box stays hidden but remains in the file.
 - Some PDFs share one image list between pages. If a page cannot be read, or it uses the same name as an omitted item, that item may remain in the file. The app warns when a page cannot be read.
 - Images are capped at 50 MB, and watermark images at 10 MB. Large merges depend on your device and browser.
