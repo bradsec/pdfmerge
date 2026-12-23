@@ -16,7 +16,7 @@ Live at [pdfmerge.me](https://pdfmerge.me)
 ### File Handling
 
 - **PDF and Image Merging**: Combine PDFs with JPG, PNG, WEBP, and GIF images
-- **Drag and Drop**: Add files by dropping them anywhere on the page, or reorder cards by dragging. Keyboard users can choose files with **Choose files** and move a focused card with Alt+Arrow keys or Alt+Home/End
+- **Drag and Drop**: Add files by dropping them anywhere on the page, or reorder cards by dragging (on touch screens, press and hold a card first). Keyboard users can choose files with **Choose files** and move a focused card with Alt+Arrow keys or Alt+Home/End
 - **Sort Files**: Sort file cards once by natural filename order (A-Z or Z-A) or modification date (oldest or newest first). Blank pages stay in their slots
 - **PDF Page Selection**: Specify page ranges (`1-5`), individual pages (`1,3,7`), or a mix (`1-3,5,8`) per PDF. Pages merge in the order typed, so `3,1,2` reorders and `1,1` repeats a page. Invalid tokens or page numbers block the merge and show an error under that card
 - **Cropped PDF Pages**: The visible CropBox region fits within the selected paper size. Letterbox margins stay blank, and page text and watermarks can use the full output page.
@@ -89,7 +89,7 @@ Examples: `Revised Page {n} of {total} - {date:D MMM YYYY}`, `{file} {date:YYYY-
 - Security headers (CSP with `frame-ancestors 'none'`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`) set through the Cloudflare Pages `_headers` file
 - The only external request is to Cloudflare Web Analytics (`cloudflareinsights.com`), a cookieless, privacy-preserving page-view counter that collects no personal data and no file content
 - Cancel mid-merge at any time
-- Progress bar with 60-second timeout protection
+- Progress bar with timeout protection that stops a merge after 60 seconds without progress
 - Dark and light mode, persisted across sessions
 - Option toggles and watermark settings persisted to localStorage across merges and sessions; a notice lists the sections that differ from the defaults, with a **Reset to defaults** button
 - Settings below the file cards use eight collapsible sections; each section remembers whether it was open

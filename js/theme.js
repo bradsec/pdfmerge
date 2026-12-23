@@ -75,8 +75,9 @@ class ThemeManager {
   /**
    * Sets the theme and updates UI elements
    * @param {string} theme - Theme to set
+   * @param {{save?: boolean}} options - save: false applies without storing a choice
    */
-  setTheme(theme) {
+  setTheme(theme, { save = true } = {}) {
     if (!Object.values(THEMES).includes(theme)) {
       console.warn('Invalid theme:', theme);
       return;
@@ -93,7 +94,7 @@ class ThemeManager {
       }
 
       this.currentTheme = theme;
-      this.saveTheme(theme);
+      if (save) this.saveTheme(theme);
     } catch (error) {
       console.error('Error setting theme:', error);
     }
@@ -124,8 +125,12 @@ class ThemeManager {
    * Initializes the theme system
    */
   init() {
-    // Set initial theme immediately
-    this.setTheme(this.currentTheme);
+    // Only an explicit toggle is saved, so a visitor who never chose a theme
+    // keeps following the system preference.
+    this.setTheme(this.currentTheme, { save: false });
+    window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      this.setTheme(this.getInitialTheme(), { save: false });
+    });
 
     // Setup theme switcher when DOM is ready
     if (document.readyState === 'loading') {
@@ -141,15 +146,8 @@ class ThemeManager {
   setupThemeSwitcher() {
     const themeSwitcher = DOMCache.getElementById('theme-switcher');
     if (themeSwitcher) {
+      // A native button already turns Enter and Space into clicks.
       themeSwitcher.addEventListener('click', () => this.toggleTheme());
-      
-      // Add keyboard support
-      themeSwitcher.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          this.toggleTheme();
-        }
-      });
     }
   }
 }

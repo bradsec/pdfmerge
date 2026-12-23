@@ -15,12 +15,12 @@ import { resizeImageAndConvertToJPEG } from './image-processing.js?v=1.3.25';
 import { getSelectedPaperSizePoints } from './paper-size.js?v=1.3.25';
 import { parsePageRangeSelection } from './page-range.js?v=1.3.25';
 import { planOutputPages } from './output-count.js?v=1.3.25';
-import { needsDuplexPadding, formatPageNumber, parseExifDateTime, getTextPlacement, getTextBox, parsePageNumberStart, parsePageNumberTemplate, parseTextMargin, mmToPt, fitPageNumberSize, getTextOverlap, needsNumberingStart, shouldDrawOnPage, getImagePageMargins, getImagePlacement } from './output-pages.js?v=1.3.25';
+import { needsDuplexPadding, formatPageNumber, parseExifDateTime, getTextPlacement, getTextBox, parsePageNumberStart, parsePageNumberTemplate, parseTextMargin, mmToPt, fitPageNumberSize, truncateLabel, getTextOverlap, needsNumberingStart, shouldDrawOnPage, getImagePageMargins, getImagePlacement } from './output-pages.js?v=1.3.25';
 
 import { 
     selectedFiles, 
     isSupportedFileType, 
-    resetFiles,
+    removeMergedFiles,
     clearResultLink,
     updateButtonVisibility, 
     updateToggleItemVisibility,
@@ -35,8 +35,7 @@ import { DOMCache } from './dom-cache.js?v=1.3.25';
 
 // PDF Processing constants
 const PDF_CONFIG = {
-    TIMEOUT_DURATION: 60000, // 60 seconds
-    BATCH_SIZE: 5,
+    TIMEOUT_DURATION: 60000, // 60 seconds without progress
     IMAGE_EXTENSIONS: ["jpg", "jpeg", "webp", "gif", "png"],
     IMAGE_QUALITY: 0.9,
     DPI: 300,
@@ -132,10 +131,15 @@ async function convertToPDF() {
     DOMCache.getElementById("progress-bar").setAttribute("aria-valuenow", "0");
     DOMCache.getElementById("tool-surface").setAttribute("aria-busy", "true");
 
-    const runTimeout = setTimeout(() => {
-        handleConversionTimeout(runController);
-    }, PDF_CONFIG.TIMEOUT_DURATION);
-    conversionTimeout = runTimeout;
+    let runTimeout;
+    const restartTimeout = () => {
+        clearTimeout(runTimeout);
+        runTimeout = setTimeout(() => handleConversionTimeout(runController), PDF_CONFIG.TIMEOUT_DURATION);
+        conversionTimeout = runTimeout;
+    };
+    restartTimeout();
+    // Files added while this merge runs are not part of it and must stay listed.
+    const files = [...selectedFiles];
 
     try {
         // Check if operation was cancelled before starting
@@ -152,14 +156,16 @@ async function convertToPDF() {
             cancelButton.style.display = "inline-block";
             cancelButton.onclick = cancelPDFProcessing;
         }
-        if (selectedFiles.length < 1) {
+        if (files.length < 1) {
             displayFlashMessage("Please select at least one file to convert.", "warning");
             return;
         }
 
         const { pdfDoc, failedFiles, unsupportedTemplate, replacedFileGlyph } = await buildOutputDocument({
-            signal, mergeDate,
+            files, signal, mergeDate,
             onProgress(processedFiles, totalFiles) {
+                // Large merges may run long; only a stall should be terminated.
+                restartTimeout();
                 const progressBar = DOMCache.getElementById("progress-bar");
                 progressBar.style.width = `${(processedFiles / totalFiles) * 100}%`;
                 progressBar.setAttribute("aria-valuenow", String(Math.round(processedFiles / totalFiles * 100)));
@@ -170,7 +176,7 @@ async function convertToPDF() {
             return;
         }
         if (unsupportedTemplate) {
-            const message = `Cannot merge: the ${unsupportedTemplate} template contains characters Roboto cannot draw.`;
+            const message = `Cannot merge: the ${describeUnsupportedText(unsupportedTemplate)}.`;
             DOMCache.getElementById("tool-status").textContent = message;
             displayFlashMessage(message, 'danger');
             return;
@@ -198,7 +204,7 @@ async function convertToPDF() {
         // Keep the file list when the save dialog is cancelled so the user can
         // merge again without re-adding everything.
         if (await prepareFileLink(pdfBytes)) {
-            resetFiles(true);
+            removeMergedFiles(files);
         }
     } catch (error) {
         if (error.name === 'AbortError' || signal.aborted) {
@@ -216,6 +222,10 @@ async function convertToPDF() {
             resetConversionState();
         }
     }
+}
+
+export function describeUnsupportedText(name) {
+    return `${name === 'watermark' ? 'watermark text' : `${name} template`} contains characters Roboto cannot draw`;
 }
 
 /**
@@ -272,10 +282,11 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
         pageFiles.push('');
         pageEntries.push(null);
     }
-    for (const chunk of chunkArray(files, PDF_CONFIG.BATCH_SIZE)) {
+    for (const fileEntry of files) {
         throwIfAborted(signal);
         if (ctx.done || (!plan && pdfDoc.getPageCount() >= ctx.to)) break;
-        processedFiles += await processFileChunk(chunk, ctx, processedFiles);
+        await processFileEntry(fileEntry, ctx, processedFiles);
+        processedFiles++;
         onProgress?.(processedFiles, files.length);
     }
     const firstPageIndex = ctx.from;
@@ -284,6 +295,11 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
     if (watermarkImage) {
         pdfDoc.getPages().forEach(page => addImageWatermarkToPage(page, watermarkImage));
     } else if (textWatermark) {
+        const canDraw = watermarkFont.embedder?.font?.hasGlyphForCodePoint?.bind(watermarkFont.embedder.font);
+        if (canDraw && Array.from(getWatermarkText()).some(char => !canDraw(char.codePointAt(0)))) {
+            return { pdfDoc, pageFiles, failedFiles, unsupportedTemplate: 'watermark',
+                replacedFileGlyph: false, firstPageIndex };
+        }
         pdfDoc.getPages().forEach(page => addWatermarkToPage(page, getWatermarkText(), watermarkFont));
     }
 
@@ -320,9 +336,9 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
                 return '?';
             }).join('');
             activeItems.forEach(item => {
-                const label = formatPageNumber(number, total, item.tokens,
+                const fullLabel = formatPageNumber(number, total, item.tokens,
                     { file, ...metadata[index], img: imageNumbers.get(pageEntries[index]) ?? null }, mergeDate);
-                if (Array.from(label).some(char => !hasGlyph(char.codePointAt(0)))) {
+                if (Array.from(fullLabel).some(char => !hasGlyph(char.codePointAt(0)))) {
                     throw new Error(`${item.name} label contains characters Roboto cannot draw.`);
                 }
                 const box = page.getCropBox();
@@ -330,7 +346,9 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
                 const visibleWidth = angle % 180 ? box.height : box.width;
                 const font = item.style.bold ? boldFont : regularFont;
                 const fontSize = fitPageNumberSize(visibleWidth,
-                    size => font.widthOfTextAtSize(label, size), item.margin);
+                    size => font.widthOfTextAtSize(fullLabel, size), item.margin);
+                const label = truncateLabel(fullLabel, visibleWidth - 2 * item.margin,
+                    text => font.widthOfTextAtSize(text, fontSize));
                 const textWidth = font.widthOfTextAtSize(label, fontSize);
                 const placement = getTextPlacement(box, angle, item.edge, item.align,
                     textWidth, fontSize, item.margin);
@@ -409,106 +427,88 @@ function throwIfAborted(signal) {
     }
 }
 
-function chunkArray(array, size) {
-    const chunkedArr = [];
-    for (let i = 0; i < array.length; i += size) {
-        chunkedArr.push(array.slice(i, i + size));
-    }
-    return chunkedArr;
-}
-
-async function processFileChunk(chunk, ctx, startIndex) {
+async function processFileEntry(fileEntry, ctx, cardIndex) {
     const { pdfDoc, signal, failedFiles, pageFiles, pageEntries, plan } = ctx;
-    let processed = 0;
-    for (let i = 0; i < chunk.length; i++) {
-        throwIfAborted(signal);
-        const fileEntry = chunk[i];
-        const cardIndex = startIndex + i;
-        const isFinalCard = cardIndex === ctx.totalFiles - 1;
-        const card = plan?.[cardIndex];
-        const cardStart = ctx.outputIndex;
+    const isFinalCard = cardIndex === ctx.totalFiles - 1;
+    const card = plan?.[cardIndex];
+    const cardStart = ctx.outputIndex;
 
-        if (card) {
-            const cardEnd = cardStart + card.pages + card.padding;
-            if (cardStart >= ctx.to) { ctx.done = true; break; }
-            if (cardEnd <= ctx.from) {
-                // Entirely before the window: account for it without reading the file.
-                ctx.outputIndex = cardEnd;
-                processed++;
-                continue;
-            }
-        } else if (pdfDoc.getPageCount() >= ctx.to) {
-            break;
+    if (card) {
+        const cardEnd = cardStart + card.pages + card.padding;
+        if (cardStart >= ctx.to) { ctx.done = true; return; }
+        if (cardEnd <= ctx.from) {
+            // Entirely before the window: account for it without reading the file.
+            ctx.outputIndex = cardEnd;
+            return;
         }
-
-        if (!isSupportedFileType(fileEntry)) {
-            console.error(`Unsupported file type: ${fileEntry.name}`);
-            processed++;
-            continue;
-        }
-
-        // Main pages of this card that fall inside the window. When only its
-        // duplex padding page is inside, build the last main page anyway so the
-        // padding copies its size and rotation, then drop it.
-        let skip = 0;
-        let limit;
-        let dropLeading = 0;
-        if (card) {
-            skip = Math.max(0, ctx.from - cardStart);
-            limit = Math.min(card.pages, ctx.to - cardStart) - skip;
-            if (skip >= card.pages) {
-                dropLeading = 1;
-                skip = card.pages - 1;
-                limit = 1;
-            }
-        } else {
-            limit = ctx.to - pdfDoc.getPageCount();
-        }
-
-        const previousPageCount = pdfDoc.getPageCount();
-        try {
-            if (fileEntry.type === 'blank') {
-                const [pageWidth, pageHeight] = getSelectedPaperSize();
-                pdfDoc.addPage([pageWidth, pageHeight]);
-            } else {
-                const fileExtension = fileEntry.extension || fileEntry.name.split(".").pop().toLowerCase();
-                if (PDF_CONFIG.IMAGE_EXTENSIONS.includes(fileExtension)) {
-                    await processImageFile(fileEntry, pdfDoc, signal);
-                } else if (fileExtension === "pdf") {
-                    await processPdfFile(fileEntry, pdfDoc, signal, { skip, limit, cache: ctx.preview });
-                } else {
-                    throw new Error(`Unsupported file format: ${fileExtension}`);
-                }
-            }
-        } catch (error) {
-            // Abort must stop the whole merge, not mark the file as failed
-            if (error.name === 'AbortError' || signal?.aborted) throw error;
-            console.error("Error processing file:", error);
-            failedFiles.push(fileEntry.name);
-        }
-
-        const builtPages = pdfDoc.getPageCount() - previousPageCount;
-        const paddingIndex = cardStart + (card ? card.pages : builtPages);
-        const wantsPadding = card
-            ? card.padding > 0 && paddingIndex >= ctx.from && paddingIndex < ctx.to && builtPages > 0
-            : isDuplexPaddingEnabled() && builtPages > 0 && pdfDoc.getPageCount() < ctx.to &&
-                needsDuplexPadding(builtPages, isFinalCard);
-        if (wantsPadding) {
-            const lastPage = pdfDoc.getPage(pdfDoc.getPageCount() - 1);
-            const padding = pdfDoc.addPage([lastPage.getWidth(), lastPage.getHeight()]);
-            padding.setRotation(lastPage.getRotation());
-        }
-        for (let drop = 0; drop < dropLeading && pdfDoc.getPageCount() > previousPageCount; drop++) {
-            pdfDoc.removePage(previousPageCount);
-        }
-
-        const name = fileEntry.type === 'blank' ? '' : fileEntry.name.replace(/\.[^.]+$/, '');
-        pageFiles.push(...Array(pdfDoc.getPageCount() - previousPageCount).fill(name));
-        pageEntries.push(...Array(pdfDoc.getPageCount() - previousPageCount).fill(fileEntry));
-        ctx.outputIndex = card ? cardStart + card.pages + card.padding : pdfDoc.getPageCount();
-        processed++;
+    } else if (pdfDoc.getPageCount() >= ctx.to) {
+        return;
     }
-    return processed;
+
+    if (!isSupportedFileType(fileEntry)) {
+        console.error(`Unsupported file type: ${fileEntry.name}`);
+        return;
+    }
+
+    // Main pages of this card that fall inside the window. When only its
+    // duplex padding page is inside, build the last main page anyway so the
+    // padding copies its size and rotation, then drop it.
+    let skip = 0;
+    let limit;
+    let dropLeading = 0;
+    if (card) {
+        skip = Math.max(0, ctx.from - cardStart);
+        limit = Math.min(card.pages, ctx.to - cardStart) - skip;
+        if (skip >= card.pages) {
+            dropLeading = 1;
+            skip = card.pages - 1;
+            limit = 1;
+        }
+    } else {
+        limit = ctx.to - pdfDoc.getPageCount();
+    }
+
+    const previousPageCount = pdfDoc.getPageCount();
+    try {
+        if (fileEntry.type === 'blank') {
+            const [pageWidth, pageHeight] = getSelectedPaperSize();
+            pdfDoc.addPage([pageWidth, pageHeight]);
+        } else {
+            const fileExtension = fileEntry.extension || fileEntry.name.split(".").pop().toLowerCase();
+            if (PDF_CONFIG.IMAGE_EXTENSIONS.includes(fileExtension)) {
+                await processImageFile(fileEntry, pdfDoc, signal);
+            } else if (fileExtension === "pdf") {
+                await processPdfFile(fileEntry, pdfDoc, signal, { skip, limit, cache: ctx.preview });
+            } else {
+                throw new Error(`Unsupported file format: ${fileExtension}`);
+            }
+        }
+    } catch (error) {
+        // Abort must stop the whole merge, not mark the file as failed
+        if (error.name === 'AbortError' || signal?.aborted) throw error;
+        console.error("Error processing file:", error);
+        failedFiles.push(fileEntry.name);
+    }
+
+    const builtPages = pdfDoc.getPageCount() - previousPageCount;
+    const paddingIndex = cardStart + (card ? card.pages : builtPages);
+    const wantsPadding = card
+        ? card.padding > 0 && paddingIndex >= ctx.from && paddingIndex < ctx.to && builtPages > 0
+        : isDuplexPaddingEnabled() && builtPages > 0 && pdfDoc.getPageCount() < ctx.to &&
+            needsDuplexPadding(builtPages, isFinalCard);
+    if (wantsPadding) {
+        const lastPage = pdfDoc.getPage(pdfDoc.getPageCount() - 1);
+        const padding = pdfDoc.addPage([lastPage.getWidth(), lastPage.getHeight()]);
+        padding.setRotation(lastPage.getRotation());
+    }
+    for (let drop = 0; drop < dropLeading && pdfDoc.getPageCount() > previousPageCount; drop++) {
+        pdfDoc.removePage(previousPageCount);
+    }
+
+    const name = fileEntry.type === 'blank' ? '' : fileEntry.name.replace(/\.[^.]+$/, '');
+    pageFiles.push(...Array(pdfDoc.getPageCount() - previousPageCount).fill(name));
+    pageEntries.push(...Array(pdfDoc.getPageCount() - previousPageCount).fill(fileEntry));
+    ctx.outputIndex = card ? cardStart + card.pages + card.padding : pdfDoc.getPageCount();
 }
 
 async function processImageFile(fileEntry, pdfDoc, signal) {
@@ -549,9 +549,14 @@ const previewSourceDocs = new WeakMap();
 
 async function loadSourcePdf(fileEntry, signal, cache) {
     if (cache && previewSourceDocs.has(fileEntry)) return previewSourceDocs.get(fileEntry);
-    const loading = fileEntry.file.arrayBuffer().then(fileBytes => {
-        throwIfAborted(signal);
-        return PDFLib.PDFDocument.load(fileBytes, { ignoreEncryption: true });
+    // Not tied to this caller's signal: a cached load is shared, so aborting one
+    // preview render must not reject it for the render that replaces it.
+    const loading = fileEntry.file.arrayBuffer().then(async fileBytes => {
+        if (!cache) throwIfAborted(signal);
+        const source = await PDFLib.PDFDocument.load(fileBytes, { ignoreEncryption: true });
+        // pdf-lib cannot decrypt, so these pages would copy as blank or garbled.
+        if (source.isEncrypted) throw new Error('the PDF is protected');
+        return source;
     });
     if (cache) {
         previewSourceDocs.set(fileEntry, loading);
@@ -625,6 +630,52 @@ function normalizePageBoxes(page, width, height) {
     page.setArtBox(0, 0, width, height);
 }
 
+/**
+ * Applies the content transform to links, form fields and markup, whose
+ * coordinates sit outside the content stream. Works on copies because repeated
+ * pages share annotation objects.
+ */
+function transformPageAnnotations(page, scale, translateX, translateY) {
+    const annotations = page.node?.Annots?.();
+    if (!annotations) return;
+    const { PDFName, PDFArray, PDFDict, PDFNumber } = PDFLib;
+    const { context } = page.doc;
+    const mapNumbers = (array, transform) => {
+        const result = context.obj([]);
+        for (let i = 0; i < array.size(); i++) {
+            const item = array.lookup(i);
+            if (item instanceof PDFArray) result.push(mapNumbers(item, transform));
+            else result.push(item instanceof PDFNumber ? PDFNumber.of(transform(item.asNumber(), i)) : array.get(i));
+        }
+        return result;
+    };
+    const toPage = (value, index) => value * scale + (index % 2 ? translateY : translateX);
+    const copies = new Map();
+    const output = context.obj([]);
+    for (let i = 0; i < annotations.size(); i++) {
+        const source = annotations.lookup(i);
+        if (!(source instanceof PDFDict)) continue;
+        const copy = source.clone(context);
+        for (const key of ['Rect', 'QuadPoints', 'Vertices', 'L', 'CL', 'InkList']) {
+            const value = source.lookup(PDFName.of(key));
+            if (value instanceof PDFArray) copy.set(PDFName.of(key), mapNumbers(value, toPage));
+        }
+        const insets = source.lookup(PDFName.of('RD'));
+        if (insets instanceof PDFArray) copy.set(PDFName.of('RD'), mapNumbers(insets, value => value * scale));
+        const ref = context.register(copy);
+        copies.set(annotations.get(i), { copy, ref });
+        output.push(ref);
+    }
+    // Popups, notes and replies point at each other; keep them on the copies.
+    for (const { copy } of copies.values()) {
+        for (const key of ['Popup', 'Parent', 'IRT']) {
+            const target = copies.get(copy.get(PDFName.of(key)));
+            if (target) copy.set(PDFName.of(key), target.ref);
+        }
+    }
+    page.node.set(PDFName.of('Annots'), output);
+}
+
 function resizePdfPageToOutputSize(page, finalTargetWidth, finalTargetHeight) {
     const mediaBox = page.getMediaBox();
     const cropBox = page.getCropBox();
@@ -655,6 +706,7 @@ function resizePdfPageToOutputSize(page, finalTargetWidth, finalTargetHeight) {
     page.setSize(finalTargetWidth, finalTargetHeight);
     page.scaleContent(scale, scale);
     page.translateContent(translateX, translateY);
+    transformPageAnnotations(page, scale, translateX, translateY);
     normalizePageBoxes(page, finalTargetWidth, finalTargetHeight);
     page.__pdfmergeWatermarkTransform = {
         scale,

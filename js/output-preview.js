@@ -4,7 +4,7 @@
  * the preview is the real output; only the viewed page is built.
  */
 
-import { buildOutputDocument, getOutputSettingsProblem, isDuplexPaddingEnabled } from './pdf-processing.js?v=1.3.25';
+import { buildOutputDocument, describeUnsupportedText, getOutputSettingsProblem, isDuplexPaddingEnabled } from './pdf-processing.js?v=1.3.25';
 import { renderOutputPages } from './pdf-thumbnail.js?v=1.3.25';
 import { countOutputPages } from './output-count.js?v=1.3.25';
 import { getSelectedPaperSizePoints } from './paper-size.js?v=1.3.25';
@@ -266,7 +266,7 @@ async function renderPreview() {
         if (problemNote) {
             setNote(problemNote);
         } else if (result.unsupportedTemplate) {
-            setNote(`The ${result.unsupportedTemplate} template contains characters Roboto cannot draw.`);
+            setNote(`The ${describeUnsupportedText(result.unsupportedTemplate)}.`);
         } else if (result.failedFiles.length) {
             setNote(`Could not read: ${result.failedFiles.join(', ')}.`);
         } else if (!counted.exact) {

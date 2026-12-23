@@ -8,7 +8,7 @@ import { formatFileSize, displayFlashMessage, getFormattedCurrentDate } from './
 import { CardDragManager } from './card-drag-manager.js?v=1.3.25';
 import { CardExplosion } from './card-explosion.js?v=1.3.25';
 import { DOMCache } from './dom-cache.js?v=1.3.25';
-import { renderPdfThumbnail, isPdfPasswordProtected } from './pdf-thumbnail.js?v=1.3.25';
+import { renderPdfThumbnail, isPdfEncrypted } from './pdf-thumbnail.js?v=1.3.25';
 import { getPdfThumbnailPreviewState } from './thumbnail-orientation.js?v=1.3.25';
 import { parsePageRangeSelection } from './page-range.js?v=1.3.25';
 
@@ -27,6 +27,19 @@ const FILE_CONFIG = {
 // Application state
 const selectedFiles = [];
 let nextSelectedFileId = 0;
+// Clearing the list invalidates imports that are still being read.
+let selectionGeneration = 0;
+let pendingListWork = Promise.resolve();
+
+/**
+ * Runs list changes that render cards one at a time. Overlapping imports would
+ * otherwise append cards in a different order from selectedFiles.
+ */
+function enqueueListWork(task) {
+    const run = pendingListWork.then(task);
+    pendingListWork = run.catch(() => {});
+    return run;
+}
 
 /**
  * Checks if a file entry is a blank page sentinel
@@ -233,7 +246,11 @@ function sortFileEntriesInPlace(entries, sortOrder) {
     });
 }
 
-async function sortSelectedFiles(sortOrder) {
+function sortSelectedFiles(sortOrder) {
+    return enqueueListWork(() => sortAndRender(sortOrder));
+}
+
+async function sortAndRender(sortOrder) {
     clearResultLink();
     sortFileEntriesInPlace(selectedFiles, sortOrder);
     await updateSelectedFilesList();
@@ -247,43 +264,58 @@ async function sortSelectedFiles(sortOrder) {
  */
 async function handleFileInputChange(event) {
     const fileInput = event.target;
-    const fileLink = DOMCache.getElementById("file-link");
+    const files = Array.from(fileInput.files);
+    // Clear the input so selecting the same file again re-fires change
+    fileInput.value = "";
+    await addFiles(files);
+}
+
+let activeImports = 0;
+
+async function addFiles(files) {
+    const generation = selectionGeneration;
     const spinner = DOMCache.getElementById("spinner");
-
-    fileLink.style.display = "none";
+    DOMCache.getElementById("file-link").style.display = "none";
     spinner.style.display = "block";
-
-    const appendedEntries = await appendFilesToSelection(Array.from(fileInput.files));
+    activeImports++;
     try {
-        await appendSelectedFileEntriesToList(appendedEntries);
-        if (appendedEntries.length) displayFlashMessage(appendedEntries.length === 1
-            ? `Added ${appendedEntries[0].name}` : `Added ${appendedEntries.length} files`, 'success');
+        await enqueueListWork(async () => {
+            const appendedEntries = await appendFilesToSelection(files, generation);
+            await appendSelectedFileEntriesToList(appendedEntries);
+            if (generation !== selectionGeneration || !appendedEntries.length) return;
+            displayFlashMessage(appendedEntries.length === 1
+                ? `Added ${appendedEntries[0].name}` : `Added ${appendedEntries.length} files`, 'success');
+        });
+    } catch (error) {
+        console.error("Error adding files:", error);
+        displayFlashMessage("Could not add the files. Please try again.", "danger");
     } finally {
-        // Clear the input so selecting the same file again re-fires change
-        fileInput.value = "";
         updateDropAreaState();
-        spinner.style.display = "none";
+        if (--activeImports === 0) spinner.style.display = "none";
     }
 }
 
 async function handleDropArea(event) {
     event.preventDefault();
     DOMCache.getElementById("drop-area").classList.remove("drag");
-    const spinner = DOMCache.getElementById("spinner");
-    const fileLink = DOMCache.getElementById("file-link");
+    await addFiles(Array.from(event.dataTransfer.files));
+}
 
-    fileLink.style.display = "none";
-    spinner.style.display = "block";
-
-    const appendedEntries = await appendFilesToSelection(Array.from(event.dataTransfer.files));
-    try {
-        await appendSelectedFileEntriesToList(appendedEntries);
-        if (appendedEntries.length) displayFlashMessage(appendedEntries.length === 1
-            ? `Added ${appendedEntries[0].name}` : `Added ${appendedEntries.length} files`, 'success');
-    } finally {
-        updateDropAreaState();
-        spinner.style.display = "none";
-    }
+async function addBlankPage() {
+    const generation = selectionGeneration;
+    await enqueueListWork(async () => {
+        if (generation !== selectionGeneration) return;
+        clearResultLink();
+        const entry = createBlankPageEntry();
+        selectedFiles.push(entry);
+        try {
+            await appendSelectedFileEntriesToList([entry]);
+            displayFlashMessage(`Blank page added at position ${selectedFiles.indexOf(entry) + 1}`, 'success');
+        } catch {
+            // card rendering failed — entry is still in selectedFiles, full re-render recovers
+            await updateSelectedFilesList();
+        }
+    });
 }
 
 /**
@@ -304,7 +336,7 @@ function isPdfFileObject(file) {
     return file.type === "application/pdf" || extension === "pdf";
 }
 
-async function appendFilesToSelection(files) {
+async function appendFilesToSelection(files, generation = selectionGeneration) {
     const appendedEntries = [];
     const blockedEncrypted = [];
     const skippedFiles = [];
@@ -324,9 +356,11 @@ async function appendFilesToSelection(files) {
             continue;
         }
 
-        // Reject password-protected (open-password) PDFs: they cannot be read,
-        // so they would merge as blank/garbled pages and render no thumbnail.
-        if (isPdfFileObject(file) && await isPdfPasswordProtected(file)) {
+        // Reject encrypted PDFs: they would merge as blank or garbled pages.
+        const encrypted = isPdfFileObject(file) && await isPdfEncrypted(file);
+        // The list was cleared while this file was being read.
+        if (generation !== selectionGeneration) return [];
+        if (encrypted) {
             blockedEncrypted.push(file.name);
             continue;
         }
@@ -340,7 +374,7 @@ async function appendFilesToSelection(files) {
     if (blockedEncrypted.length > 0) {
         const names = blockedEncrypted.join(", ");
         displayFlashMessage(
-            `Password-protected PDF skipped: ${names}. Remove the password first at pdfprotect.me, then add the file again.`,
+            `Protected PDF skipped: ${names}. Remove its protection first at pdfprotect.me, then add the file again.`,
             "warning",
             10000
         );
@@ -411,6 +445,7 @@ async function createFileCard(fileEntry, index) {
         deleteButton.type = "button";
         deleteButton.appendChild(createIcon('trash-2'));
         deleteButton.title = "Remove blank page";
+        deleteButton.setAttribute("aria-label", "Remove blank page");
         deleteButton.setAttribute("data-file-id", fileEntry.id);
         deleteButton.addEventListener("click", (e) => {
             e.stopPropagation();
@@ -597,6 +632,7 @@ async function createFileCard(fileEntry, index) {
     deleteButton.type = "button";
     deleteButton.appendChild(createIcon('trash-2'));
     deleteButton.title = "Remove file";
+    deleteButton.setAttribute("aria-label", `Remove ${fileEntry.name}`);
     deleteButton.setAttribute("data-file-id", fileEntry.id);
     deleteButton.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -826,6 +862,11 @@ async function updateSelectedFilesList(skipDragReinit = false) {
             fragment.appendChild(listItem);
         }
 
+        // Entries can be removed while their cards are still rendering.
+        for (const card of Array.from(fragment.children)) {
+            if (findSelectedFileIndexById(card.dataset.fileId) < 0) card.remove();
+        }
+
         fileList.innerHTML = "";
         fileList.appendChild(fragment);
 
@@ -978,45 +1019,29 @@ function updateToggleItemVisibility() {
  * Removes a file from the selected files list with animation
  * @param {number} index - The index of the file to remove
  */
-async function removeFileFromList(fileId) {
-    const index = findSelectedFileIndexById(fileId);
-    if (index >= 0 && index < selectedFiles.length) {
-        const cardElement = DOMCache.getElementById(fileId);
-        
-        if (cardElement) {
-            // Create explosion effect
-            const explosion = new CardExplosion();
-            
-            // Start explosion animation
-            explosion.explodeElement(cardElement, () => {
-                // Animation complete callback
-                completeFileRemoval(fileId);
-            });
-        } else {
-            // Fallback if card element not found
-            completeFileRemoval(fileId);
-        }
-    }
-}
-
-/**
- * Completes the file removal after animation
- * @param {number} index - File index
- * @param {File} file - File object
- */
-async function completeFileRemoval(fileId) {
+function removeFileFromList(fileId) {
     const index = findSelectedFileIndexById(fileId);
     if (index < 0) return;
     const fileEntry = selectedFiles[index];
     const cardElement = DOMCache.getElementById(fileId);
+    const hadFocus = cardElement?.contains(document.activeElement);
 
-    revokeThumbnailUrl(fileEntry);
-
-    // Remove from selectedFiles array
+    // Drop the file at once so a merge started during the animation excludes
+    // it; only the outgoing card stays on screen until the effect ends.
     clearResultLink();
     selectedFiles.splice(index, 1);
+    revokeThumbnailUrl(fileEntry);
 
-    cardElement?.remove();
+    if (cardElement) {
+        delete cardElement.dataset.fileId;
+        cardElement.removeAttribute("id");
+        cardElement.inert = true;
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            cardElement.remove();
+        } else {
+            new CardExplosion().explodeElement(cardElement, () => cardElement.remove());
+        }
+    }
     if (dragManager) {
         dragManager.makeDraggable();
     }
@@ -1025,6 +1050,33 @@ async function completeFileRemoval(fileId) {
     updateButtonVisibility();
     updateToggleItemVisibility();
     displayFlashMessage(`Removed ${isBlankPage(fileEntry) ? 'blank page' : fileEntry.name}`, 'info');
+
+    if (hadFocus) {
+        const nextEntry = selectedFiles[Math.min(index, selectedFiles.length - 1)];
+        const nextButton = nextEntry &&
+            DOMCache.getElementById(nextEntry.id)?.querySelector('.delete-file-button');
+        (nextButton || DOMCache.getElementById("file-input")).focus();
+    }
+}
+
+/**
+ * Clears the files a finished merge used, keeping any added while it ran.
+ */
+function removeMergedFiles(mergedEntries) {
+    dragManager?.cancelDrag();
+    const merged = new Set(mergedEntries);
+    if (selectedFiles.every((fileEntry) => merged.has(fileEntry))) {
+        resetFiles(true);
+        return;
+    }
+    for (const fileEntry of merged) {
+        const index = selectedFiles.indexOf(fileEntry);
+        if (index < 0) continue;
+        selectedFiles.splice(index, 1);
+        revokeThumbnailUrl(fileEntry);
+        DOMCache.getElementById(fileEntry.id)?.remove();
+    }
+    updateCardOrderLabels();
 }
 
 function clearResultLink() {
@@ -1045,7 +1097,11 @@ function resetFiles(preserveResult = false) {
         active === DOMCache.getElementById("reset-button") ||
         active === DOMCache.getElementById("convert-button");
     const hadFiles = selectedFiles.length > 0;
-    if (!preserveResult) clearResultLink();
+    dragManager?.cancelDrag();
+    if (!preserveResult) {
+        clearResultLink();
+        selectionGeneration++;
+    }
     selectedFiles.forEach((fileEntry) => revokeThumbnailUrl(fileEntry));
     selectedFiles.length = 0;
     const fileList = DOMCache.getElementById("selected-files-list");
@@ -1296,7 +1352,7 @@ function syncCardDomOrder() {
 
     const cardElements = selectedFiles.map((fileEntry) => DOMCache.getElementById(fileEntry.id)).filter(Boolean);
     if (cardElements.length !== selectedFiles.length) {
-        updateSelectedFilesList(true);
+        enqueueListWork(() => updateSelectedFilesList(true));
         return;
     }
 
@@ -1313,7 +1369,7 @@ function updateCardOrderLabels() {
         return;
     }
 
-    Array.from(fileList.querySelectorAll('li')).forEach((cardElement, index) => {
+    Array.from(fileList.querySelectorAll('li[data-file-id]')).forEach((cardElement, index) => {
         const orderNumber = cardElement.querySelector('.order-number');
         if (!orderNumber) {
             return;
@@ -1429,15 +1485,14 @@ export {
     handleDropArea,
     resetFiles,
     clearResultLink,
-    createBlankPageEntry,
+    removeMergedFiles,
+    addBlankPage,
     selectedFiles,
     isSupportedFileType,
     updateButtonVisibility,
     updateToggleItemVisibility,
     updateDropAreaState,
     initializeDragManager,
-    updateSelectedFilesList,
-    appendSelectedFileEntriesToList,
     sortFileEntriesInPlace,
     sortSelectedFiles,
     validatePageRanges,

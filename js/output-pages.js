@@ -114,6 +114,20 @@ export function fitPageNumberSize(visibleWidth, measureWidth, margin = 24) {
     return width > visibleWidth - 2 * margin ? Math.max(6, 10 * (visibleWidth - 2 * margin) / width) : 10;
 }
 
+/** Shortens a label that is still too wide at the minimum size, so it is not cut off at the page edge. */
+export function truncateLabel(label, maxWidth, measureWidth) {
+    if (measureWidth(label) <= maxWidth) return label;
+    const chars = Array.from(label);
+    let low = 0;
+    let high = chars.length;
+    while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (measureWidth(`${chars.slice(0, middle).join('').trimEnd()}...`) <= maxWidth) low = middle;
+        else high = middle - 1;
+    }
+    return `${chars.slice(0, low).join('').trimEnd()}...`;
+}
+
 export function mmToPt(mm) {
     return mm * 72 / 25.4;
 }

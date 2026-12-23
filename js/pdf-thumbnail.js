@@ -3,21 +3,21 @@ import * as pdfjsLib from './vendor/pdf.min.mjs?v=1.3.25';
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs?v=1.3.25', import.meta.url).href;
 
 /**
- * Detects whether a PDF requires a password to open (an encryption "open"
- * password). PDF.js raises a PasswordException only for files that cannot be
- * read without a password, so permission-only / owner-restricted PDFs (which
- * merge fine) are correctly reported as NOT protected.
+ * Detects encrypted PDFs. Files with only an owner password open in viewers
+ * without a prompt, but pdf-lib cannot decrypt them either: their pages would
+ * merge as blank or garbled content.
  *
  * @param {File} file
- * @returns {Promise<boolean>} true only if an open password is required
+ * @returns {Promise<boolean>} true if the PDF is encrypted in any way
  */
-export async function isPdfPasswordProtected(file) {
+export async function isPdfEncrypted(file) {
     let task;
     try {
         const data = await file.arrayBuffer();
         task = pdfjsLib.getDocument({ data });
-        await task.promise;
-        return false;
+        const pdf = await task.promise;
+        const { info } = await pdf.getMetadata();
+        return Boolean(info?.EncryptFilterName);
     } catch (err) {
         if (err && err.name === 'PasswordException') return true;
         // Unreadable for some other reason — let the normal flow surface it.

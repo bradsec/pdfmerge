@@ -5,6 +5,10 @@
 
 import { DOMCache } from './dom-cache.js?v=1.3.25';
 
+// Touch: a still press this long picks a card up; a swipe scrolls the page.
+const LONG_PRESS_MS = 350;
+const TOUCH_SLOP_PX = 10;
+
 class CardDragManager {
     constructor(containerSelector, onReorder) {
         this.container = DOMCache.querySelector(containerSelector);
@@ -22,6 +26,16 @@ class CardDragManager {
         this.handlePointerStartBound = this.handlePointerStart.bind(this);
         this.handlePointerMoveBound = this.handlePointerMove.bind(this);
         this.handlePointerEndBound = this.handlePointerEnd.bind(this);
+        this.longPressTimer = null;
+        // The browser would otherwise claim the touch for scrolling, or answer
+        // the long press with its own image menu or image drag.
+        this.blockTouchScrollBound = (event) => {
+            if (this.isDragging && event.cancelable) event.preventDefault();
+        };
+        this.blockLongPressMenuBound = (event) => {
+            if (this.isDragging || this.longPressTimer !== null) event.preventDefault();
+        };
+        this.blockNativeDragBound = (event) => event.preventDefault();
 
         this.init();
     }
@@ -36,6 +50,9 @@ class CardDragManager {
         document.addEventListener('pointermove', this.handlePointerMoveBound);
         document.addEventListener('pointerup', this.handlePointerEndBound);
         document.addEventListener('pointercancel', this.handlePointerEndBound);
+        document.addEventListener('touchmove', this.blockTouchScrollBound, { passive: false });
+        document.addEventListener('contextmenu', this.blockLongPressMenuBound);
+        this.container.addEventListener('dragstart', this.blockNativeDragBound);
     }
 
     handlePointerStart(event) {
@@ -53,7 +70,7 @@ class CardDragManager {
             return;
         }
 
-        const cardElement = event.target.closest('li');
+        const cardElement = event.target.closest('li[data-file-id]');
         if (!cardElement || !this.container.contains(cardElement)) {
             return;
         }
@@ -68,6 +85,14 @@ class CardDragManager {
         this.pointerOffsetX = event.clientX - rect.left;
         this.pointerOffsetY = event.clientY - rect.top;
 
+        if (event.pointerType === 'touch') {
+            this.longPressTimer = window.setTimeout(() => {
+                this.longPressTimer = null;
+                this.startDragging(this.startX, this.startY);
+            }, LONG_PRESS_MS);
+            return;
+        }
+
         this.draggedElement.setPointerCapture?.(event.pointerId);
         event.preventDefault();
     }
@@ -79,6 +104,11 @@ class CardDragManager {
 
         const deltaX = event.clientX - this.startX;
         const deltaY = event.clientY - this.startY;
+
+        if (this.longPressTimer !== null) {
+            if (Math.hypot(deltaX, deltaY) > TOUCH_SLOP_PX) this.cleanupDragState();
+            return;
+        }
 
         if (!this.isDragging && (Math.abs(deltaX) > 6 || Math.abs(deltaY) > 6)) {
             this.startDragging(event.clientX, event.clientY);
@@ -99,7 +129,7 @@ class CardDragManager {
         }
 
         if (this.isDragging) {
-            this.finishDragging();
+            this.finishDragging(event.type === 'pointercancel');
         }
 
         this.cleanupDragState();
@@ -262,34 +292,46 @@ class CardDragManager {
         });
     }
 
-    finishDragging() {
+    /** Puts back a card that is held or being dragged, before the list changes under it. */
+    cancelDrag() {
+        if (!this.draggedElement) return;
+        if (this.isDragging) this.finishDragging(true);
+        this.cleanupDragState();
+    }
+
+    finishDragging(cancelled = false) {
         const newIndex = this.getPlaceholderIndex();
 
-        this.container.insertBefore(this.draggedElement, this.placeholder);
+        // An interrupted gesture puts the card back instead of reordering.
+        const target = cancelled ? this.getActiveCards()[this.draggedIndex] ?? null : this.placeholder;
+        this.container.insertBefore(this.draggedElement, target);
         this.placeholder.remove();
         this.placeholder = null;
 
         this.resetDraggedElementStyles();
 
-        if (newIndex !== this.draggedIndex && this.onReorder) {
+        if (!cancelled && newIndex !== this.draggedIndex && this.onReorder) {
             this.onReorder(this.draggedIndex, newIndex);
         }
     }
 
     getPlaceholderIndex() {
-        const cards = Array.from(this.container.querySelectorAll('li')).filter((card) => card !== this.draggedElement);
-        return cards.indexOf(this.placeholder);
+        const items = Array.from(this.container.querySelectorAll('li[data-file-id], li.drag-placeholder'))
+            .filter((item) => item !== this.draggedElement);
+        return items.indexOf(this.placeholder);
     }
 
     getCardIndex(cardElement) {
-        return Array.from(this.container.querySelectorAll('li')).indexOf(cardElement);
+        return this.getCards().indexOf(cardElement);
+    }
+
+    // Cards being removed lose their file id but stay visible while they animate.
+    getCards() {
+        return Array.from(this.container.querySelectorAll('li[data-file-id]'));
     }
 
     getActiveCards() {
-        return Array.from(this.container.querySelectorAll('li')).filter((card) => (
-            card !== this.draggedElement &&
-            card !== this.placeholder
-        ));
+        return this.getCards().filter((card) => card !== this.draggedElement);
     }
 
     animateReorder(fromIndex, toIndex) {
@@ -297,7 +339,7 @@ class CardDragManager {
             return;
         }
 
-        const cards = Array.from(this.container.children).filter((child) => child.tagName.toLowerCase() === 'li');
+        const cards = this.getCards();
         const initialPositions = cards.map((card) => ({
             fileId: card.dataset.fileId,
             rect: card.getBoundingClientRect()
@@ -306,7 +348,7 @@ class CardDragManager {
         this.onReorder(fromIndex, toIndex);
 
         requestAnimationFrame(() => {
-            const finalCards = Array.from(this.container.children).filter((child) => child.tagName.toLowerCase() === 'li');
+            const finalCards = this.getCards();
 
             finalCards.forEach((card) => {
                 const initialPos = initialPositions.find((entry) => entry.fileId === card.dataset.fileId);
@@ -341,7 +383,7 @@ class CardDragManager {
             return;
         }
 
-        const cards = Array.from(this.container.children).filter((child) => child.tagName.toLowerCase() === 'li');
+        const cards = this.getCards();
         const targetCard = cards[cardIndex];
         if (!targetCard) {
             return;
@@ -379,11 +421,12 @@ class CardDragManager {
         cards.forEach((card) => {
             card.draggable = false;
             card.style.cursor = 'grab';
-            card.style.touchAction = 'none';
         });
     }
 
     cleanupDragState() {
+        window.clearTimeout(this.longPressTimer);
+        this.longPressTimer = null;
         this.draggedElement?.releasePointerCapture?.(this.pointerId);
         this.draggedElement = null;
         this.draggedIndex = -1;
@@ -413,11 +456,14 @@ class CardDragManager {
     destroy() {
         if (this.container) {
             this.container.removeEventListener('pointerdown', this.handlePointerStartBound);
+            this.container.removeEventListener('dragstart', this.blockNativeDragBound);
         }
 
         document.removeEventListener('pointermove', this.handlePointerMoveBound);
         document.removeEventListener('pointerup', this.handlePointerEndBound);
         document.removeEventListener('pointercancel', this.handlePointerEndBound);
+        document.removeEventListener('touchmove', this.blockTouchScrollBound);
+        document.removeEventListener('contextmenu', this.blockLongPressMenuBound);
 
         if (this.placeholder) {
             if (this.draggedElement && this.draggedElement.parentElement !== this.container) {

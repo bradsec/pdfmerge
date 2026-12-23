@@ -30,7 +30,7 @@ function addWatermarkToPage(page, text, font) {
     }
 
     const watermarkColor = DOMCache.getElementById("watermark-color").value || "#000000";
-    const watermarkOpacity = parseFloat(DOMCache.getElementById("watermark-opacity").value) || 0.5;
+    const watermarkOpacity = clampNumber(DOMCache.getElementById("watermark-opacity").value, 0, 1, 0.5);
     const watermarkRotation = (() => {
         const value = parseFloat(DOMCache.getElementById("watermark-rotation").value);
         return isNaN(value) ? -45 : value;
@@ -325,7 +325,9 @@ function getTiledWatermarkPositions(contentBounds, {
 }
 
 function compensateWatermarkDrawForPageTransform(draw, pageTransform = null) {
-    if (!pageTransform || !pageTransform.scale || pageTransform.scale === 1) {
+    // A scale of 1 can still carry a translation (a cropped page that already
+    // matches the output size), so only a missing transform is a no-op.
+    if (!pageTransform || !pageTransform.scale) {
         return draw;
     }
 
@@ -388,21 +390,7 @@ function getWatermarkReferenceBounds(contentBounds, selectedPaperSizePoints = nu
         : { width: Math.min(selectedWidth, selectedHeight), height: Math.max(selectedWidth, selectedHeight) };
 }
 
-// Cache for font size calculations to improve performance
-const fontSizeCache = new Map();
-
 function calculateWatermarkFontSize(pageWidth, pageHeight, text, font, scale = 1.0) {
-    // Create cache key for repeated calculations (truncate very long text for cache key)
-    const cacheKey = `${pageWidth}-${pageHeight}-${text.slice(0, 50)}-${scale}`;
-
-    // Check cache first (LRU: on hit, move to end by delete + re-set)
-    if (fontSizeCache.has(cacheKey)) {
-        const value = fontSizeCache.get(cacheKey);
-        fontSizeCache.delete(cacheKey);
-        fontSizeCache.set(cacheKey, value);
-        return value;
-    }
-
     // Target watermark width: 75% of page width for good visibility, adjusted by scale
     const targetTextWidth = pageWidth * 0.75 * scale;
 
@@ -424,14 +412,6 @@ function calculateWatermarkFontSize(pageWidth, pageHeight, text, font, scale = 1
     if (textWidth > maxAllowedWidth) {
         fontSize = fontSize * (maxAllowedWidth / textWidth);
     }
-
-    // Limit cache size to prevent memory issues (evict BEFORE set)
-    if (fontSizeCache.size >= 100) {
-        fontSizeCache.delete(fontSizeCache.keys().next().value);
-    }
-
-    // Cache the result for performance
-    fontSizeCache.set(cacheKey, fontSize);
 
     return fontSize;
 }

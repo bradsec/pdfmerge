@@ -156,21 +156,19 @@ function nextFrame() {
     });
 }
 
-let imageProcessingWorkerPromise = null;
+let imageProcessingWorker = null;
 
 function getImageProcessingWorker() {
-    if (!imageProcessingWorkerPromise) {
-        imageProcessingWorkerPromise = Promise.resolve(
-            new Worker(new URL('./image-processing.worker.js?v=1.3.25', import.meta.url), { type: 'module' })
-        );
-    }
-
-    return imageProcessingWorkerPromise;
+    imageProcessingWorker ??=
+        new Worker(new URL('./image-processing.worker.js?v=1.3.25', import.meta.url), { type: 'module' });
+    return imageProcessingWorker;
 }
 
 async function processImageInWorker(fileEntry, payload) {
-    const worker = await getImageProcessingWorker();
+    // Read first: a worker that fails to start raises its error event early,
+    // and nothing would be listening while the file is still being read.
     const arrayBuffer = await fileEntry.file.arrayBuffer();
+    const worker = getImageProcessingWorker();
 
     return new Promise((resolve, reject) => {
         const requestId = `img-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -195,6 +193,9 @@ async function processImageInWorker(fileEntry, payload) {
         const handleError = (event) => {
             worker.removeEventListener('message', handleMessage);
             worker.removeEventListener('error', handleError);
+            // A failed worker never answers again; start a fresh one next time.
+            worker.terminate();
+            if (imageProcessingWorker === worker) imageProcessingWorker = null;
             reject(event.error || new Error('Worker image processing failed.'));
         };
 

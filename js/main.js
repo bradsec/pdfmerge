@@ -3,7 +3,7 @@
  * @author BRADSEC
  */
 
-import { handleFileInputChange, handleDropArea, resetFiles, clearResultLink, updateButtonVisibility, initializeDragManager, selectedFiles, updateSelectedFilesList, createBlankPageEntry, appendSelectedFileEntriesToList } from './file-handling.js?v=1.3.25';
+import { handleFileInputChange, handleDropArea, resetFiles, updateButtonVisibility, initializeDragManager, addBlankPage } from './file-handling.js?v=1.3.25';
 import { convertToPDF, validatePageNumberStart, validatePageNumberTemplate, validateTextTemplate, validateTextOverlap, validateTextMargin, validateImageMargins } from './pdf-processing.js?v=1.3.25';
 import { parsePageNumberTemplate, formatPageNumber, parsePageNumberStart, needsNumberingStart, parseTextMargin } from './output-pages.js?v=1.3.25';
 import { parseTextColor, displayFlashMessage } from './utils.js?v=1.3.25';
@@ -148,18 +148,7 @@ function initializeApp() {
 
     const blankPageButton = DOMCache.getElementById("blank-page-button");
     if (blankPageButton) {
-        blankPageButton.addEventListener("click", async () => {
-            clearResultLink();
-            const entry = createBlankPageEntry();
-            selectedFiles.push(entry);
-            try {
-                await appendSelectedFileEntriesToList([entry]);
-                displayFlashMessage(`Blank page added at position ${selectedFiles.indexOf(entry) + 1}`, 'success');
-            } catch {
-                // card rendering failed — entry is still in selectedFiles, full re-render recovers
-                updateSelectedFilesList();
-            }
-        });
+        blankPageButton.addEventListener("click", addBlankPage);
     }
 
     updateButtonVisibility();

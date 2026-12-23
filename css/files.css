@@ -114,6 +114,7 @@
   transform-origin: center;
   cursor: grab;
   user-select: none;
+  -webkit-touch-callout: none;
   overflow: hidden;
 }
 
@@ -350,6 +351,12 @@
   height: 100%;
   object-fit: contain;
   background: var(--card-preview-frame-bg);
+}
+
+/* Reordering moves cards on purpose; scroll anchoring would follow one of them
+   and jump the page. */
+#selected-files-list {
+  overflow-anchor: none;
 }
 
 /* Enhanced dragging state */
