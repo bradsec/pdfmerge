@@ -5,7 +5,7 @@
  * and the saved preferences, so no listener logic is duplicated here.
  */
 
-import { getDefaultPaperSizeValue } from './paper-size.js?v=1.3.25';
+import { getDefaultPaperSizeValue } from './paper-size.js?v=1.4.0';
 
 /**
  * Controls built from another control (range number boxes, segmented radios)

@@ -1,6 +1,6 @@
-import * as pdfjsLib from './vendor/pdf.min.mjs?v=1.3.25';
+import * as pdfjsLib from './vendor/pdf.min.mjs?v=1.4.0';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs?v=1.3.25', import.meta.url).href;
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs?v=1.4.0', import.meta.url).href;
 
 /**
  * Detects encrypted PDFs. Files with only an owner password open in viewers

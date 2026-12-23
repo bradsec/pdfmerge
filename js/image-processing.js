@@ -160,7 +160,7 @@ let imageProcessingWorker = null;
 
 function getImageProcessingWorker() {
     imageProcessingWorker ??=
-        new Worker(new URL('./image-processing.worker.js?v=1.3.25', import.meta.url), { type: 'module' });
+        new Worker(new URL('./image-processing.worker.js?v=1.4.0', import.meta.url), { type: 'module' });
     return imageProcessingWorker;
 }
 

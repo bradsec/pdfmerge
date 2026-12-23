@@ -3,7 +3,7 @@
  * @author BRADSEC
  */
 
-import { DOMCache } from './dom-cache.js?v=1.3.25';
+import { DOMCache } from './dom-cache.js?v=1.4.0';
 
 // Touch: a still press this long picks a card up; a swipe scrolls the page.
 const LONG_PRESS_MS = 350;
