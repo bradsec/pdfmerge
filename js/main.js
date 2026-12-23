@@ -152,7 +152,10 @@ function initializeApp() {
     }
 
     updateButtonVisibility();
-    loadCheckboxStates();
+    let storage = null;
+    try { storage = localStorage; }
+    catch (error) { console.warn('Settings storage unavailable:', error); }
+    loadCheckboxStates(storage);
     initWatermarkControls();
     const pageNumberToggle = DOMCache.getElementById("add-page-numbers");
     const pageNumberOptions = DOMCache.querySelector(".page-number-options");
@@ -351,7 +354,7 @@ function initializeApp() {
     pageNumberStart.addEventListener("input", () => { validatePageNumberStart(); updatePreviews(); });
     pageNumberStart.addEventListener("blur", () => validatePageNumberStart());
     loadWatermarkFormStates();
-    initializeSettingsAccordion();
+    initializeSettingsAccordion(storage);
     initializeRangeOutputs();
     initializeColorFields();
     initializeTemplateHelp();
@@ -364,7 +367,7 @@ function initializeApp() {
  * Loads and manages checkbox states from localStorage
  * Persists user preferences across sessions
  */
-function loadCheckboxStates() {
+function loadCheckboxStates(storage) {
     APP_CONFIG.CHECKBOX_IDS.forEach(id => {
         const checkbox = DOMCache.getElementById(id);
         if (!checkbox) {
@@ -373,13 +376,13 @@ function loadCheckboxStates() {
         }
         
         try {
-            const savedState = localStorage.getItem(id);
+            const savedState = storage?.getItem(id) ?? null;
             // No saved state keeps the markup default (the watermark starts bold).
             if (savedState !== null) checkbox.checked = savedState === "true";
             
             checkbox.addEventListener("change", function() {
                 try {
-                    localStorage.setItem(id, this.checked);
+                    storage?.setItem(id, this.checked);
                 } catch (error) {
                     console.warn(`Failed to save checkbox state for ${id}:`, error);
                 }
@@ -395,7 +398,7 @@ function loadCheckboxStates() {
         return;
     }
 
-    initializePaperSizeSelect(paperSizeSelect, localStorage);
+    initializePaperSizeSelect(paperSizeSelect, storage);
 
 }
 

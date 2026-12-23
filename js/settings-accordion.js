@@ -1,12 +1,12 @@
 const STORAGE_PREFIX = 'settings-open:';
 
 export function readSectionOpen(storage, id) {
-    try { return storage.getItem(`${STORAGE_PREFIX}${id}`) === 'true'; }
+    try { return storage?.getItem(`${STORAGE_PREFIX}${id}`) === 'true'; }
     catch { return false; }
 }
 
 export function writeSectionOpen(storage, id, open) {
-    storage.setItem(`${STORAGE_PREFIX}${id}`, String(open));
+    storage?.setItem(`${STORAGE_PREFIX}${id}`, String(open));
 }
 
 export function sectionStatus(id, state) {
@@ -40,7 +40,7 @@ export function openSettingFor(input) {
     if (section) section.open = true;
 }
 
-export function initializeSettingsAccordion(storage = localStorage) {
+export function initializeSettingsAccordion(storage = null) {
     const accordion = document.querySelector('.settings-accordion');
     const value = id => document.getElementById(id);
     const update = () => {

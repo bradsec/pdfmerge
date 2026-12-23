@@ -11,6 +11,7 @@ import { DOMCache } from './dom-cache.js?v=1.4.0';
 import { renderPdfThumbnail, isPdfEncrypted } from './pdf-thumbnail.js?v=1.4.0';
 import { getPdfThumbnailPreviewState } from './thumbnail-orientation.js?v=1.4.0';
 import { parsePageRangeSelection } from './page-range.js?v=1.4.0';
+import { validatePageTree } from './pdf-copy.js?v=1.4.0';
 
 // File handling constants
 const FILE_CONFIG = {
@@ -221,7 +222,7 @@ function getNextImageRotationState(imageRotation) {
 }
 
 // PDF page count cache to avoid repeated parsing
-const pdfPageCountCache = new Map();
+const pdfPageCountCache = new WeakMap();
 const thumbnailUrlCache = new Map();
 const pdfThumbnailPromiseCache = new Map();
 const imageResolutionCache = new Map();
@@ -271,6 +272,10 @@ async function handleFileInputChange(event) {
 }
 
 let activeImports = 0;
+
+function hasPendingImports() {
+    return activeImports > 0;
+}
 
 async function addFiles(files) {
     const generation = selectionGeneration;
@@ -858,6 +863,7 @@ async function updateSelectedFilesList(skipDragReinit = false) {
 
         for (let index = 0; index < validFiles.length; index++) {
             const fileEntry = validFiles[index];
+            if (!selectedFiles.includes(fileEntry)) continue;
             const listItem = await createFileCard(fileEntry, index);
             fragment.appendChild(listItem);
         }
@@ -907,6 +913,7 @@ async function appendSelectedFileEntriesToList(fileEntries) {
 
     for (let index = 0; index < fileEntries.length; index++) {
         const fileEntry = fileEntries[index];
+        if (!selectedFiles.includes(fileEntry)) continue;
         const listItem = await createFileCard(fileEntry, startIndex + index);
         // The entry may have been removed (delete/reset) while the card was
         // rendering; skip it so no ghost card is appended.
@@ -968,8 +975,9 @@ async function moveCardToEnd(cardIndex) {
     }
     
     // Use View Transition API for smooth animation
+    const fileId = selectedFiles[cardIndex].id;
     document.startViewTransition(() => {
-        reorderSelectedFiles(cardIndex, selectedFiles.length - 1);
+        reorderSelectedFiles(findSelectedFileIndexById(fileId), selectedFiles.length - 1);
         syncCardDomOrder();
     });
 }
@@ -1023,7 +1031,7 @@ function removeFileFromList(fileId) {
     const index = findSelectedFileIndexById(fileId);
     if (index < 0) return;
     const fileEntry = selectedFiles[index];
-    const cardElement = DOMCache.getElementById(fileId);
+    const cardElement = document.getElementById(fileId);
     const hadFocus = cardElement?.contains(document.activeElement);
 
     // Drop the file at once so a merge started during the animation excludes
@@ -1054,7 +1062,7 @@ function removeFileFromList(fileId) {
     if (hadFocus) {
         const nextEntry = selectedFiles[Math.min(index, selectedFiles.length - 1)];
         const nextButton = nextEntry &&
-            DOMCache.getElementById(nextEntry.id)?.querySelector('.delete-file-button');
+            document.getElementById(nextEntry.id)?.querySelector('.delete-file-button');
         (nextButton || DOMCache.getElementById("file-input")).focus();
     }
 }
@@ -1074,7 +1082,7 @@ function removeMergedFiles(mergedEntries) {
         if (index < 0) continue;
         selectedFiles.splice(index, 1);
         revokeThumbnailUrl(fileEntry);
-        DOMCache.getElementById(fileEntry.id)?.remove();
+        document.getElementById(fileEntry.id)?.remove();
     }
     updateCardOrderLabels();
 }
@@ -1145,43 +1153,21 @@ function updateDropAreaState() {
  * @returns {Promise<number|null>} The number of pages or null if error
  */
 async function getPDFPageCount(file) {
-    // Create cache key from file properties
-    const cacheKey = `${file.name}_${file.size}_${file.lastModified}`;
-
-    // Check cache first (LRU: on hit, move to end by delete + re-set)
-    if (pdfPageCountCache.has(cacheKey)) {
-        const value = pdfPageCountCache.get(cacheKey);
-        pdfPageCountCache.delete(cacheKey);
-        pdfPageCountCache.set(cacheKey, value);
-        return value;
-    }
+    if (pdfPageCountCache.has(file)) return pdfPageCountCache.get(file);
 
     try {
         const fileBytes = await file.arrayBuffer();
         const pdfDoc = await PDFLib.PDFDocument.load(fileBytes, {
             ignoreEncryption: true,
         });
+        validatePageTree(pdfDoc);
         const pageCount = pdfDoc.getPageCount();
-
-        // Limit cache size to prevent memory issues (evict BEFORE set)
-        if (pdfPageCountCache.size >= 100) {
-            const firstKey = pdfPageCountCache.keys().next().value;
-            pdfPageCountCache.delete(firstKey);
-        }
-
-        // Cache the result
-        pdfPageCountCache.set(cacheKey, pageCount);
-
+        pdfPageCountCache.set(file, pageCount);
         return pageCount;
     } catch (error) {
         console.error("Error reading PDF page count:", error);
         // Cache null result to avoid repeated failed attempts
-        // Evict before set to maintain max size
-        if (pdfPageCountCache.size >= 100) {
-            const firstKey = pdfPageCountCache.keys().next().value;
-            pdfPageCountCache.delete(firstKey);
-        }
-        pdfPageCountCache.set(cacheKey, null);
+        pdfPageCountCache.set(file, null);
         return null;
     }
 }
@@ -1350,7 +1336,7 @@ function syncCardDomOrder() {
         return;
     }
 
-    const cardElements = selectedFiles.map((fileEntry) => DOMCache.getElementById(fileEntry.id)).filter(Boolean);
+    const cardElements = selectedFiles.map((fileEntry) => document.getElementById(fileEntry.id)).filter(Boolean);
     if (cardElements.length !== selectedFiles.length) {
         enqueueListWork(() => updateSelectedFilesList(true));
         return;
@@ -1445,19 +1431,24 @@ function createOrderButton(fileEntry, index) {
             return;
         }
 
-        pendingOrderFocusId = fileEntry.id;
         // Use drag manager for smooth animation if available
         if (dragManager) {
-            dragManager.animateClickReorder(currentIndex);
+            dragManager.animateClickReorder(document.getElementById(fileEntry.id), () => {
+                const from = findSelectedFileIndexById(fileEntry.id);
+                if (from < 0 || from === selectedFiles.length - 1) return;
+                pendingOrderFocusId = fileEntry.id;
+                dragManager.animateReorder(from, selectedFiles.length - 1);
+            });
         } else {
+            pendingOrderFocusId = fileEntry.id;
             moveCardToEnd(currentIndex);
         }
     });
     return button;
 }
 
-async function validatePageRanges() {
-    for (const fileEntry of selectedFiles) {
+async function validatePageRanges(files = selectedFiles) {
+    for (const fileEntry of files) {
         if (fileEntry.extension !== 'pdf' || !fileEntry.pageRange?.trim()) continue;
         const pageCount = fileEntry.pageCount ?? await getPDFPageCount(fileEntry.file);
         fileEntry.pageCount = pageCount;
@@ -1467,7 +1458,7 @@ async function validatePageRanges() {
         ).invalidTokens[0];
         if (invalidToken === undefined) continue;
 
-        const input = DOMCache.getElementById(fileEntry.id)?.querySelector('.pdf-page-range-input');
+        const input = document.getElementById(fileEntry.id)?.querySelector('.pdf-page-range-input');
         if (input) {
             input.dispatchEvent(new Event('blur'));
             input.focus();
@@ -1481,6 +1472,7 @@ async function validatePageRanges() {
 
 
 export {
+    hasPendingImports,
     handleFileInputChange,
     handleDropArea,
     resetFiles,

@@ -37,23 +37,22 @@ class ThemeManager {
       if (savedTheme && Object.values(THEMES).includes(savedTheme)) {
         return savedTheme;
       }
-
-      // Check cookies
-      const cookieTheme = this.getCookieTheme();
-      if (cookieTheme && Object.values(THEMES).includes(cookieTheme)) {
-        return cookieTheme;
-      }
-
-      // Check system preference
-      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        return THEMES.DARK;
-      }
-
-      return THEMES.LIGHT;
     } catch (error) {
       console.warn('Error getting initial theme:', error);
-      return THEMES.LIGHT;
     }
+
+    // Check cookies
+    const cookieTheme = this.getCookieTheme();
+    if (cookieTheme && Object.values(THEMES).includes(cookieTheme)) {
+      return cookieTheme;
+    }
+
+    // Check system preference
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      return THEMES.DARK;
+    }
+
+    return THEMES.LIGHT;
   }
 
   /**
@@ -106,8 +105,9 @@ class ThemeManager {
    */
   saveTheme(theme) {
     try {
-      localStorage.setItem('theme', theme);
+      // Cookie first: it still works when storage is blocked.
       document.cookie = `theme=${theme}; path=/; max-age=31536000; SameSite=Strict`;
+      localStorage.setItem('theme', theme);
     } catch (error) {
       console.warn('Error saving theme:', error);
     }

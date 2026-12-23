@@ -14,6 +14,7 @@ import {
 import { resizeImageAndConvertToJPEG } from './image-processing.js?v=1.4.0';
 import { getSelectedPaperSizePoints } from './paper-size.js?v=1.4.0';
 import { parsePageRangeSelection } from './page-range.js?v=1.4.0';
+import { createPageCopy, pruneOutput, resolvePageLinks, validatePageTree } from './pdf-copy.js?v=1.4.0';
 import { planOutputPages } from './output-count.js?v=1.4.0';
 import { needsDuplexPadding, formatPageNumber, parseExifDateTime, getTextPlacement, getTextBox, parsePageNumberStart, parsePageNumberTemplate, parseTextMargin, mmToPt, fitPageNumberSize, truncateLabel, getTextOverlap, needsNumberingStart, shouldDrawOnPage, getImagePageMargins, getImagePlacement } from './output-pages.js?v=1.4.0';
 
@@ -25,10 +26,11 @@ import {
     updateButtonVisibility, 
     updateToggleItemVisibility,
     updateDropAreaState,
+    hasPendingImports,
     validatePageRanges
 } from './file-handling.js?v=1.4.0';
 
-import { addWatermarkToPage, addImageWatermarkToPage, compensateWatermarkDrawForPageTransform, embedWatermarkImage, getWatermarkType, hasWatermarkImage } from './watermark.js?v=1.4.0';
+import { addWatermarkToPage, addImageWatermarkToPage, compensateWatermarkDrawForPageTransform, embedWatermarkImage, getWatermarkOptions, getWatermarkType, hasWatermarkImage } from './watermark.js?v=1.4.0';
 import { drawStyledText, getTextStyle } from './text-style.js?v=1.4.0';
 import { openSettingFor } from './settings-accordion.js?v=1.4.0';
 import { DOMCache } from './dom-cache.js?v=1.4.0';
@@ -51,16 +53,14 @@ let abortController = null;
  * Processes all selected files and creates a merged PDF
  */
 async function convertToPDF() {
-    const mergeDate = new Date();
-    const invalidRange = await validatePageRanges();
-    if (invalidRange) {
-        const message = invalidRange.reason
-            ? `Cannot merge ${invalidRange.fileEntry.name}: ${invalidRange.reason}.`
-            : `Cannot merge: invalid page range "${invalidRange.token || '(empty)'}" for ${invalidRange.fileEntry.name}.`;
-        DOMCache.getElementById("tool-status").textContent = message;
-        displayFlashMessage(message, "danger");
+    if (abortController) return;
+    if (hasPendingImports()) {
+        displayFlashMessage("Wait for files to finish loading before merging.", "info");
         return;
     }
+    const mergeDate = new Date();
+    // Files added while this merge runs are not part of it and must stay listed.
+    const files = selectedFiles.map(original => ({ ...original, original }));
     if (needsNumberingStart(isPageNumberingEnabled(), isTextLineEnabled('header'), isTextLineEnabled('footer')) &&
         !validatePageNumberStart(true)) {
         const message = "Cannot merge: enter a start page number of 1 or greater.";
@@ -112,12 +112,8 @@ async function convertToPDF() {
         input.focus();
         return;
     }
+    const options = getOutputOptions();
     clearResultLink();
-    // Cancel any existing operation
-    if (abortController) {
-        abortController.abort();
-    }
-
     // Create new AbortController for this operation
     abortController = new AbortController();
     const signal = abortController.signal;
@@ -138,8 +134,7 @@ async function convertToPDF() {
         conversionTimeout = runTimeout;
     };
     restartTimeout();
-    // Files added while this merge runs are not part of it and must stay listed.
-    const files = [...selectedFiles];
+    let status = "";
 
     try {
         // Check if operation was cancelled before starting
@@ -153,6 +148,7 @@ async function convertToPDF() {
         progressContainer.style.display = "block";
         const cancelButton = DOMCache.getElementById("cancel-button");
         if (cancelButton) {
+            cancelButton.disabled = false;
             cancelButton.style.display = "inline-block";
             cancelButton.onclick = cancelPDFProcessing;
         }
@@ -161,9 +157,20 @@ async function convertToPDF() {
             return;
         }
 
-        const { pdfDoc, failedFiles, unsupportedTemplate, replacedFileGlyph } = await buildOutputDocument({
-            files, signal, mergeDate,
+        const invalidRange = await validatePageRanges(files);
+        throwIfAborted(signal);
+        if (invalidRange) {
+            status = invalidRange.reason
+                ? `Cannot merge ${invalidRange.fileEntry.name}: ${invalidRange.reason}.`
+                : `Cannot merge: invalid page range "${invalidRange.token || '(empty)'}" for ${invalidRange.fileEntry.name}.`;
+            displayFlashMessage(status, "danger");
+            return;
+        }
+
+        const { pdfDoc, successfulFiles, failedFiles, unsupportedTemplate, replacedFileGlyph } = await buildOutputDocument({
+            files, options, signal, mergeDate,
             onProgress(processedFiles, totalFiles) {
+                throwIfAborted(signal);
                 // Large merges may run long; only a stall should be terminated.
                 restartTimeout();
                 const progressBar = DOMCache.getElementById("progress-bar");
@@ -193,18 +200,16 @@ async function convertToPDF() {
         // conversion timeout and abort a finished run.
         clearTimeout(runTimeout);
 
+        // Keep the file list when the save dialog is cancelled so the user can
+        // merge again without re-adding everything.
+        if (!await prepareFileLink(pdfBytes, options.outputFilename, signal)) return;
+        throwIfAborted(signal);
+        clearLegacyPageRangeStorage();
+        removeMergedFiles(successfulFiles.map(entry => entry.original));
+
         // Report any partial failures alongside the success
         if (failedFiles.length > 0) {
             displayFlashMessage(`PDF merged. ${failedFiles.length} file(s) could not be processed: ${failedFiles.join(", ")}`, "warning");
-        } else {
-            displayFlashMessage("PDF merged.", "success");
-        }
-        clearLegacyPageRangeStorage();
-
-        // Keep the file list when the save dialog is cancelled so the user can
-        // merge again without re-adding everything.
-        if (await prepareFileLink(pdfBytes)) {
-            removeMergedFiles(files);
         }
     } catch (error) {
         if (error.name === 'AbortError' || signal.aborted) {
@@ -216,16 +221,33 @@ async function convertToPDF() {
         }
     } finally {
         clearTimeout(runTimeout);
-        if (convertButton) convertButton.disabled = false;
         // Only reset shared conversion state if this run is still the active one
         if (abortController === runController) {
-            resetConversionState();
+            resetConversionState(status);
         }
     }
 }
 
 export function describeUnsupportedText(name) {
     return `${name === 'watermark' ? 'watermark text' : `${name} template`} contains characters Roboto cannot draw`;
+}
+
+function getOutputOptions(decorate = true) {
+    const textItems = decorate ? getTextItems() : [];
+    const watermark = decorate && isWatermarkEnabled() ? getWatermarkOptions() : null;
+    return {
+        textItems: textItems.map(item => ({
+            ...item, style: getTextStyle(item.styleId),
+            tokens: parsePageNumberTemplate(item.template, { requireNumber: item.name === 'page number' }).tokens
+        })),
+        start: textItems.length ? parsePageNumberStart(DOMCache.getElementById('page-number-start').value) : null,
+        watermark, watermarkText: watermark?.type === 'text' ? getWatermarkText() : '',
+        paperSize: getSelectedPaperSizePoints(),
+        imageMargins: getSelectedImageMargins(),
+        duplexPadding: isDuplexPaddingEnabled(),
+        removeMetadata: DOMCache.getElementById('remove-metadata').checked,
+        outputFilename: DOMCache.getElementById('output-filename')?.value ?? ''
+    };
 }
 
 /**
@@ -235,49 +257,50 @@ export function describeUnsupportedText(name) {
  * page numbers, {file}, skip-first and image numbers keep their global values.
  */
 export async function buildOutputDocument({ files = selectedFiles, maxPages = Infinity, signal,
-    mergeDate = new Date(), totalPages, onProgress, preview = false, pageWindow = null, decorate = true } = {}) {
+    mergeDate = new Date(), totalPages, onProgress, preview = false, pageWindow = null, decorate = true, options } = {}) {
     throwIfAborted(signal);
     // decorate: false builds plain pages, so the preview still shows the
     // document while a watermark or text setting is incomplete.
-    const textItems = decorate ? getTextItems() : [];
-    const watermarkOn = decorate && isWatermarkEnabled();
+    if (!options) {
+        files = files.map(entry => ({ ...entry }));
+        options = getOutputOptions(decorate);
+    }
+    const { textItems, start, watermark, watermarkText, removeMetadata } = options;
     const pdfDoc = await PDFLib.PDFDocument.create();
     pdfDoc.registerFontkit(fontkit);
     const needsTextFont = textItems.length > 0;
     const regularFont = needsTextFont ? await loadFont(pdfDoc, 'fonts/Roboto-Regular.ttf', signal, preview) : null;
-    textItems.forEach(item => {
-        item.tokens = parsePageNumberTemplate(item.template, { requireNumber: item.name === 'page number' }).tokens;
-    });
     const hasGlyph = regularFont?.embedder?.font?.hasGlyphForCodePoint?.bind(regularFont.embedder.font);
-    textItems.forEach(item => { item.style = getTextStyle(item.styleId); });
     const boldFont = textItems.some(item => item.style.bold)
         ? await loadFont(pdfDoc, 'fonts/Roboto-Bold.ttf', signal, preview) : null;
-    const imageWatermark = watermarkOn && getWatermarkType() === 'image';
-    const textWatermark = watermarkOn && !imageWatermark;
+    const imageWatermark = watermark?.type === 'image';
+    const textWatermark = watermark?.type === 'text';
     // A bold watermark keeps the original heavy Black weight; normal uses Regular.
-    const watermarkFont = !textWatermark ? null : getTextStyle('watermark').bold
+    const watermarkFont = !textWatermark ? null : watermark.style.bold
         ? await loadFont(pdfDoc, 'fonts/Roboto-Black.ttf', signal, preview)
         : regularFont ?? await loadFont(pdfDoc, 'fonts/Roboto-Regular.ttf', signal, preview);
-    const watermarkImage = imageWatermark ? await embedWatermarkImage(pdfDoc) : null;
+    const watermarkImage = imageWatermark ? await embedWatermarkImage(pdfDoc, watermark.image, removeMetadata) : null;
 
     const failedFiles = [];
+    const successfulFiles = [];
     const pageFiles = [];
     // The source card of each output page, for {taken}, {gps}, {hash} and {img}.
     const pageEntries = [];
     let processedFiles = 0;
     // Without a plan (a PDF still loading, or an invalid range) page positions
     // are unknown, so build from the first page up to the window end instead.
-    const plan = pageWindow ? planOutputPages(files, { duplexPadding: isDuplexPaddingEnabled() }) : null;
+    const plan = pageWindow ? planOutputPages(files, options) : null;
     const ctx = {
-        pdfDoc, signal, failedFiles, pageFiles, pageEntries, preview,
-        totalFiles: files.length, plan,
+        pdfDoc, signal, failedFiles, pageFiles, pageEntries, preview, options, successfulFiles,
+        totalFiles: files.length, plan, pdfCards: [],
+        reportProgress: () => onProgress?.(processedFiles, files.length),
         from: plan ? pageWindow.from : 0,
         to: pageWindow ? pageWindow.to : maxPages,
         outputIndex: 0,
         done: false
     };
     if (preview && files.length === 0) {
-        const [width, height] = getSelectedPaperSize();
+        const [width, height] = options.paperSize;
         pdfDoc.addPage([width, height]);
         pageFiles.push('');
         pageEntries.push(null);
@@ -287,29 +310,35 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
         if (ctx.done || (!plan && pdfDoc.getPageCount() >= ctx.to)) break;
         await processFileEntry(fileEntry, ctx, processedFiles);
         processedFiles++;
-        onProgress?.(processedFiles, files.length);
+        ctx.reportProgress();
     }
+    throwIfAborted(signal);
+    await resolvePageLinks(ctx.pdfCards, getSourceMetadata);
     const firstPageIndex = ctx.from;
 
     throwIfAborted(signal);
     if (watermarkImage) {
-        pdfDoc.getPages().forEach(page => addImageWatermarkToPage(page, watermarkImage));
+        pdfDoc.getPages().forEach(page => addImageWatermarkToPage(page, watermarkImage, watermark));
     } else if (textWatermark) {
         const canDraw = watermarkFont.embedder?.font?.hasGlyphForCodePoint?.bind(watermarkFont.embedder.font);
-        if (canDraw && Array.from(getWatermarkText()).some(char => !canDraw(char.codePointAt(0)))) {
+        if (canDraw && Array.from(watermarkText).some(char => !canDraw(char.codePointAt(0)))) {
             return { pdfDoc, pageFiles, failedFiles, unsupportedTemplate: 'watermark',
                 replacedFileGlyph: false, firstPageIndex };
         }
-        pdfDoc.getPages().forEach(page => addWatermarkToPage(page, getWatermarkText(), watermarkFont));
+        pdfDoc.getPages().forEach(page => addWatermarkToPage(page, watermarkText, watermarkFont, watermark));
     }
 
     let replacedFileGlyph = false;
     if (textItems.length && pdfDoc.getPageCount()) {
         const pages = pdfDoc.getPages();
-        const start = parsePageNumberStart(DOMCache.getElementById("page-number-start").value);
         const total = totalPages ?? pages.length;
         const drawableItems = textItems.filter(item => pages.some((_, index) =>
             shouldDrawOnPage(firstPageIndex + index, item.skipFirst)));
+        const lastIndex = Math.max(total, firstPageIndex + pages.length) - 1;
+        if (drawableItems.some(item => item.tokens.some(token => token.name === 'n')) &&
+            !Number.isSafeInteger(start + lastIndex)) {
+            throw settingsError('The last page number exceeds 9,007,199,254,740,991. Choose a smaller start number.');
+        }
         if (drawableItems.length && !hasGlyph) throw new Error('Cannot check page text font characters.');
         const unsupportedTemplate = drawableItems.find(item =>
             Array.from(formatPageNumber(start + Number(item.skipFirst), total, item.tokens, '', mergeDate))
@@ -335,6 +364,7 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
                 replacedFileGlyph = true;
                 return '?';
             }).join('');
+            let numberBox;
             activeItems.forEach(item => {
                 const fullLabel = formatPageNumber(number, total, item.tokens,
                     { file, ...metadata[index], img: imageNumbers.get(pageEntries[index]) ?? null }, mergeDate);
@@ -352,6 +382,17 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
                 const textWidth = font.widthOfTextAtSize(label, fontSize);
                 const placement = getTextPlacement(box, angle, item.edge, item.align,
                     textWidth, fontSize, item.margin);
+                // Compare the final labels in upright page coordinates, including box padding.
+                if (activeItems.length > 1 && label) {
+                    const upright = { x: 0, y: 0, width: visibleWidth, height: angle % 180 ? box.width : box.height };
+                    const position = getTextPlacement(upright, 0, item.edge, item.align, textWidth, fontSize, item.margin);
+                    const rect = getTextBox(position, textWidth, fontSize);
+                    if (item.name === 'page number') numberBox = rect;
+                    else if (numberBox && rect.x < numberBox.x + numberBox.width && numberBox.x < rect.x + rect.width &&
+                        rect.y < numberBox.y + numberBox.height && numberBox.y < rect.y + rect.height) {
+                        throw settingsError(`Page number and ${item.name} overlap on page ${firstPageIndex + index + 1}. Adjust text or margins.`);
+                    }
+                }
                 // Resized pages keep a content transform that also applies to
                 // later drawing, so map page coordinates back through it.
                 const transform = page.__pdfmergeWatermarkTransform ?? null;
@@ -376,17 +417,16 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
         });
     }
     throwIfAborted(signal);
-    if (DOMCache.getElementById('remove-metadata').checked) {
+    if (removeMetadata) {
         const info = pdfDoc.getInfoDict();
         for (const key of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate']) {
             info.delete(PDFLib.PDFName.of(key));
         }
-        const metadataKey = PDFLib.PDFName.of('Metadata');
-        const metadataRef = pdfDoc.catalog.get(metadataKey);
-        pdfDoc.catalog.delete(metadataKey);
-        if (metadataRef instanceof PDFLib.PDFRef) pdfDoc.context.delete(metadataRef);
     }
-    return { pdfDoc, pageFiles, failedFiles, replacedFileGlyph, firstPageIndex };
+    await pdfDoc.flush();
+    throwIfAborted(signal);
+    pruneOutput(pdfDoc.context, removeMetadata);
+    return { pdfDoc, pageFiles, failedFiles, successfulFiles, replacedFileGlyph, firstPageIndex };
 }
 
 function isImageEntry(fileEntry) {
@@ -419,6 +459,11 @@ async function loadFont(pdfDoc, fontPath, signal, cacheBytes = false) {
     }
 }
 
+// The message is meant for the user, so the preview can show it as its note.
+function settingsError(message) {
+    return Object.assign(new Error(message), { name: 'SettingsError' });
+}
+
 function throwIfAborted(signal) {
     if (signal?.aborted) {
         const error = new Error('Operation was cancelled');
@@ -428,7 +473,7 @@ function throwIfAborted(signal) {
 }
 
 async function processFileEntry(fileEntry, ctx, cardIndex) {
-    const { pdfDoc, signal, failedFiles, pageFiles, pageEntries, plan } = ctx;
+    const { pdfDoc, signal, failedFiles, pageFiles, pageEntries, plan, options } = ctx;
     const isFinalCard = cardIndex === ctx.totalFiles - 1;
     const card = plan?.[cardIndex];
     const cardStart = ctx.outputIndex;
@@ -471,14 +516,14 @@ async function processFileEntry(fileEntry, ctx, cardIndex) {
     const previousPageCount = pdfDoc.getPageCount();
     try {
         if (fileEntry.type === 'blank') {
-            const [pageWidth, pageHeight] = getSelectedPaperSize();
+            const [pageWidth, pageHeight] = options.paperSize;
             pdfDoc.addPage([pageWidth, pageHeight]);
         } else {
             const fileExtension = fileEntry.extension || fileEntry.name.split(".").pop().toLowerCase();
             if (PDF_CONFIG.IMAGE_EXTENSIONS.includes(fileExtension)) {
-                await processImageFile(fileEntry, pdfDoc, signal);
+                await processImageFile(fileEntry, pdfDoc, signal, options);
             } else if (fileExtension === "pdf") {
-                await processPdfFile(fileEntry, pdfDoc, signal, { skip, limit, cache: ctx.preview });
+                await processPdfFile(fileEntry, ctx, skip, limit, dropLeading);
             } else {
                 throw new Error(`Unsupported file format: ${fileExtension}`);
             }
@@ -486,15 +531,17 @@ async function processFileEntry(fileEntry, ctx, cardIndex) {
     } catch (error) {
         // Abort must stop the whole merge, not mark the file as failed
         if (error.name === 'AbortError' || signal?.aborted) throw error;
+        while (pdfDoc.getPageCount() > previousPageCount) pdfDoc.removePage(previousPageCount);
         console.error("Error processing file:", error);
         failedFiles.push(fileEntry.name);
     }
 
     const builtPages = pdfDoc.getPageCount() - previousPageCount;
+    if (builtPages) ctx.successfulFiles.push(fileEntry);
     const paddingIndex = cardStart + (card ? card.pages : builtPages);
     const wantsPadding = card
         ? card.padding > 0 && paddingIndex >= ctx.from && paddingIndex < ctx.to && builtPages > 0
-        : isDuplexPaddingEnabled() && builtPages > 0 && pdfDoc.getPageCount() < ctx.to &&
+        : options.duplexPadding && builtPages > 0 && pdfDoc.getPageCount() < ctx.to &&
             needsDuplexPadding(builtPages, isFinalCard);
     if (wantsPadding) {
         const lastPage = pdfDoc.getPage(pdfDoc.getPageCount() - 1);
@@ -511,16 +558,16 @@ async function processFileEntry(fileEntry, ctx, cardIndex) {
     ctx.outputIndex = card ? cardStart + card.pages + card.padding : pdfDoc.getPageCount();
 }
 
-async function processImageFile(fileEntry, pdfDoc, signal) {
+async function processImageFile(fileEntry, pdfDoc, signal, options) {
     throwIfAborted(signal);
     try {
         const dataUrl = await resizeImageAndConvertToJPEG(fileEntry, {
             config: PDF_CONFIG,
-            getSelectedPaperSize
+            getSelectedPaperSize: () => options.paperSize
         });
         const imageBytes = Uint8Array.from(atob(dataUrl.split(",")[1]), (c) => c.charCodeAt(0));
 
-        const [pageWidth, pageHeight] = getSelectedPaperSize();
+        const [pageWidth, pageHeight] = options.paperSize;
         const page = pdfDoc.addPage([pageWidth, pageHeight]);
 
         const image = await pdfDoc.embedJpg(imageBytes);
@@ -530,7 +577,7 @@ async function processImageFile(fileEntry, pdfDoc, signal) {
         if (isFullPage) {
             page.drawImage(image, { x: 0, y: 0, width: pageWidth, height: pageHeight });
         } else {
-            page.drawImage(image, getImagePlacement(image, pageWidth, pageHeight, getSelectedImageMargins()));
+            page.drawImage(image, getImagePlacement(image, pageWidth, pageHeight, options.imageMargins));
         }
 
         if (fileEntry.rotation) {
@@ -543,12 +590,12 @@ async function processImageFile(fileEntry, pdfDoc, signal) {
     }
 }
 
-// Parsed source PDFs reused across preview renders; keyed by card entry so
+// Parsed source PDFs reused across preview renders; keyed by File so
 // removed cards are released with it.
 const previewSourceDocs = new WeakMap();
 
 async function loadSourcePdf(fileEntry, signal, cache) {
-    if (cache && previewSourceDocs.has(fileEntry)) return previewSourceDocs.get(fileEntry);
+    if (cache && previewSourceDocs.has(fileEntry.file)) return previewSourceDocs.get(fileEntry.file);
     // Not tied to this caller's signal: a cached load is shared, so aborting one
     // preview render must not reject it for the render that replaces it.
     const loading = fileEntry.file.arrayBuffer().then(async fileBytes => {
@@ -556,18 +603,20 @@ async function loadSourcePdf(fileEntry, signal, cache) {
         const source = await PDFLib.PDFDocument.load(fileBytes, { ignoreEncryption: true });
         // pdf-lib cannot decrypt, so these pages would copy as blank or garbled.
         if (source.isEncrypted) throw new Error('the PDF is protected');
+        validatePageTree(source);
         return source;
     });
     if (cache) {
-        previewSourceDocs.set(fileEntry, loading);
-        loading.catch(() => previewSourceDocs.delete(fileEntry));
+        previewSourceDocs.set(fileEntry.file, loading);
+        loading.catch(() => previewSourceDocs.delete(fileEntry.file));
     }
     return loading;
 }
 
-async function processPdfFile(fileEntry, pdfDoc, signal, { skip = 0, limit = Infinity, cache = false } = {}) {
+async function processPdfFile(fileEntry, ctx, skip, limit, dropLeading) {
+    const { pdfDoc, signal, pdfCards, options } = ctx;
     try {
-        const existingPdfDoc = await loadSourcePdf(fileEntry, signal, cache);
+        const existingPdfDoc = await loadSourcePdf(fileEntry, signal, ctx.preview);
         throwIfAborted(signal);
 
         // null means no range entered, which falls back to all pages. An
@@ -575,10 +624,20 @@ async function processPdfFile(fileEntry, pdfDoc, signal, { skip = 0, limit = Inf
         const selectedPageIndices = getSelectedPageIndicesForFile(fileEntry, existingPdfDoc.getPageCount());
         const pagesToCopy = (selectedPageIndices ?? existingPdfDoc.getPageIndices()).slice(skip, skip + limit);
         
-        const copiedPages = await pdfDoc.copyPages(existingPdfDoc, pagesToCopy);
-        const [targetWidth, targetHeight] = getSelectedPaperSize();
-        
-        copiedPages.forEach((page) => {
+        const { copyPage, links, targets } = createPageCopy(existingPdfDoc, pdfDoc);
+        const [targetWidth, targetHeight] = options.paperSize;
+        let batchStart = Date.now();
+        for (const [index, pageIndex] of pagesToCopy.entries()) {
+            if (index && (index % 100 === 0 || Date.now() - batchStart > 250)) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+                throwIfAborted(signal);
+                ctx.reportProgress();
+                batchStart = Date.now();
+            }
+            const original = existingPdfDoc.getPage(pageIndex);
+            const cropBox = visiblePageBox(original);
+            const page = copyPage(original, cropBox);
+            page.setCropBox(cropBox.x, cropBox.y, cropBox.width, cropBox.height);
             const contents = page.node.Contents();
             if (contents instanceof PDFLib.PDFArray) {
                 page.node.set(PDFLib.PDFName.of('Contents'), contents.clone(pdfDoc.context));
@@ -588,7 +647,6 @@ async function processPdfFile(fileEntry, pdfDoc, signal, { skip = 0, limit = Inf
 
             // Scale page to selected paper size with orientation awareness
             const currentSize = page.getSize();
-            const cropBox = page.getCropBox();
             const mediaBox = page.getMediaBox();
 
             // Determine if the current page is landscape oriented
@@ -607,14 +665,15 @@ async function processPdfFile(fileEntry, pdfDoc, signal, { skip = 0, limit = Inf
             if (Math.abs(cropBox.width - finalTargetWidth) > 1 || Math.abs(cropBox.height - finalTargetHeight) > 1 ||
                 cropBox.x !== mediaBox.x || cropBox.y !== mediaBox.y ||
                 cropBox.width !== currentSize.width || cropBox.height !== currentSize.height) {
-                resizePdfPageToOutputSize(page, finalTargetWidth, finalTargetHeight);
+                resizePdfPageToOutputSize(page, finalTargetWidth, finalTargetHeight, cropBox);
             }
 
             if (fileEntry.rotation) {
                 const current = page.getRotation().angle;
                 page.setRotation(PDFLib.degrees((current + fileEntry.rotation) % 360));
             }
-        });
+        }
+        if (!dropLeading) pdfCards.push({ fileEntry, links, targets });
     } catch (error) {
         if (error.name === 'AbortError') throw error;
         console.error(`Failed to process PDF file ${fileEntry.name}:`, error);
@@ -650,35 +709,30 @@ function transformPageAnnotations(page, scale, translateX, translateY) {
         return result;
     };
     const toPage = (value, index) => value * scale + (index % 2 ? translateY : translateX);
-    const copies = new Map();
-    const output = context.obj([]);
     for (let i = 0; i < annotations.size(); i++) {
-        const source = annotations.lookup(i);
-        if (!(source instanceof PDFDict)) continue;
-        const copy = source.clone(context);
+        const copy = annotations.lookup(i);
+        if (!(copy instanceof PDFDict)) continue;
         for (const key of ['Rect', 'QuadPoints', 'Vertices', 'L', 'CL', 'InkList']) {
-            const value = source.lookup(PDFName.of(key));
+            const value = copy.lookup(PDFName.of(key));
             if (value instanceof PDFArray) copy.set(PDFName.of(key), mapNumbers(value, toPage));
         }
-        const insets = source.lookup(PDFName.of('RD'));
+        const insets = copy.lookup(PDFName.of('RD'));
         if (insets instanceof PDFArray) copy.set(PDFName.of('RD'), mapNumbers(insets, value => value * scale));
-        const ref = context.register(copy);
-        copies.set(annotations.get(i), { copy, ref });
-        output.push(ref);
     }
-    // Popups, notes and replies point at each other; keep them on the copies.
-    for (const { copy } of copies.values()) {
-        for (const key of ['Popup', 'Parent', 'IRT']) {
-            const target = copies.get(copy.get(PDFName.of(key)));
-            if (target) copy.set(PDFName.of(key), target.ref);
-        }
-    }
-    page.node.set(PDFName.of('Annots'), output);
 }
 
-function resizePdfPageToOutputSize(page, finalTargetWidth, finalTargetHeight) {
-    const mediaBox = page.getMediaBox();
-    const cropBox = page.getCropBox();
+function visiblePageBox(page) {
+    const media = page.getMediaBox();
+    const crop = page.getCropBox();
+    const x = Math.max(media.x, crop.x);
+    const y = Math.max(media.y, crop.y);
+    const width = Math.min(media.x + media.width, crop.x + crop.width) - x;
+    const height = Math.min(media.y + media.height, crop.y + crop.height) - y;
+    if (!(width > 0 && height > 0)) throw new Error('Empty visible page box.');
+    return { x, y, width, height };
+}
+
+function resizePdfPageToOutputSize(page, finalTargetWidth, finalTargetHeight, cropBox = visiblePageBox(page)) {
     const scaleX = finalTargetWidth / cropBox.width;
     const scaleY = finalTargetHeight / cropBox.height;
     const scale = Math.min(scaleX, scaleY);
@@ -691,8 +745,7 @@ function resizePdfPageToOutputSize(page, finalTargetWidth, finalTargetHeight) {
 
     const translateX = Math.round(centerOffX - originX * scale);
     const translateY = Math.round(centerOffY - originY * scale);
-    if (cropBox.x !== mediaBox.x || cropBox.y !== mediaBox.y ||
-        cropBox.width !== mediaBox.width || cropBox.height !== mediaBox.height) {
+    if (page.node?.Contents()) {
         page.getContentStream();
         const contents = page.node.Contents();
         const start = page.doc.context.register(page.createContentStream(
@@ -734,7 +787,7 @@ function handleConversionTimeout(controller) {
     }, 3000);
 }
 
-function resetConversionState() {
+function resetConversionState(status = "") {
     const spinner = DOMCache.getElementById("spinner");
     const progressContainer = DOMCache.getElementById("progress-container");
     const progressBar = DOMCache.getElementById("progress-bar");
@@ -743,7 +796,7 @@ function resetConversionState() {
     progressBar.style.width = "0%";
     progressBar.setAttribute("aria-valuenow", "0");
     DOMCache.getElementById("tool-surface").setAttribute("aria-busy", "false");
-    DOMCache.getElementById("tool-status").textContent = "";
+    DOMCache.getElementById("tool-status").textContent = status;
     const cancelButton = DOMCache.getElementById("cancel-button");
     if (cancelButton) cancelButton.style.display = "none";
     // Re-enable the convert button here as well: if a run hangs and never
@@ -767,7 +820,7 @@ function resetConversionState() {
  * Cancel the current PDF processing operation
  */
 function cancelPDFProcessing() {
-    if (abortController) {
+    if (abortController && !DOMCache.getElementById("cancel-button")?.disabled) {
         abortController.abort();
         displayFlashMessage("PDF processing cancelled", "info");
         resetConversionState();
@@ -792,20 +845,18 @@ function clearLegacyPageRangeStorage() {
  * Saves the merged PDF via the save picker, or falls back to a download link.
  * @returns {Promise<boolean>} false when the user cancelled the save dialog
  */
-async function prepareFileLink(pdfBytes) {
+async function prepareFileLink(pdfBytes, rawName, signal) {
     const blob = new Blob([pdfBytes], { type: "application/pdf" });
     const defaultFilename = `PDFMerge_${getFormattedCurrentDate()}.pdf`;
-    const filenameInput = DOMCache.getElementById("output-filename");
-    const rawName = filenameInput ? filenameInput.value.trim() : "";
-    const sanitised = rawName.replace(/[\\/:*?"<>|]/g, "").replace(/\.pdf$/i, "").trim();
+    const sanitised = rawName.trim().replace(/[\\/:*?"<>|]/g, "").replace(/\.pdf$/i, "").trim();
     const outputFilename = sanitised ? `${sanitised}.pdf` : defaultFilename;
     const fileSize = formatFileSize(blob.size);
     
-    let savedSuccessfully = false;
     // Try to use the File System Access API for modern browsers
+    let fileHandle = null;
     if ('showSaveFilePicker' in window) {
         try {
-            const fileHandle = await window.showSaveFilePicker({
+            fileHandle = await window.showSaveFilePicker({
                 suggestedName: outputFilename,
                 types: [
                     {
@@ -816,29 +867,48 @@ async function prepareFileLink(pdfBytes) {
                     },
                 ],
             });
-            
-            const writableStream = await fileHandle.createWritable();
-            await writableStream.write(blob);
-            await writableStream.close();
-            
-            savedSuccessfully = true;
-            const actualFilename = fileHandle.name;
-            
-            displayFlashMessage(`Successfully saved "${actualFilename}" (${fileSize})`, "success", 8000);
-            
         } catch (error) {
-            if (error.name !== 'AbortError') {
-                console.warn('File System Access API failed, falling back to download:', error);
-                // Fall through to traditional download
-            } else {
+            throwIfAborted(signal);
+            if (error.name === 'AbortError') {
                 displayFlashMessage("Save cancelled. Your files are still listed, merge again to save.", "info", 8000);
                 return false;
             }
+            // Browsers refuse the picker when the click is too long ago, as after a long merge.
+            console.warn('Save picker unavailable, falling back to download:', error);
         }
     }
-    
-    // Fallback to traditional download for unsupported browsers or if save picker failed
-    if (!savedSuccessfully) {
+
+    throwIfAborted(signal);
+    if (fileHandle) {
+        let writableStream;
+        const abortWrite = async () => {
+            try {
+                await writableStream?.abort();
+            } catch (error) {
+                console.warn('Could not abort the save stream:', error);
+            }
+        };
+        try {
+            writableStream = await fileHandle.createWritable();
+            if (signal.aborted) await abortWrite();
+            throwIfAborted(signal);
+            signal.addEventListener('abort', abortWrite, { once: true });
+            await writableStream.write(blob);
+            throwIfAborted(signal);
+            // Closing commits the file and can no longer be cancelled.
+            const cancelButton = DOMCache.getElementById("cancel-button");
+            if (cancelButton) cancelButton.disabled = true;
+            await writableStream.close();
+        } catch (error) {
+            if (!signal.aborted) await abortWrite();
+            throwIfAborted(signal);
+            throw new Error(`Could not save "${fileHandle.name}": ${error.message}. Your files are still listed.`, { cause: error });
+        } finally {
+            signal.removeEventListener('abort', abortWrite);
+        }
+        displayFlashMessage(`Successfully saved "${fileHandle.name}" (${fileSize})`, "success", 8000);
+    } else {
+        // Fallback to traditional download when no save picker is available.
         const blobUrl = URL.createObjectURL(blob);
         const anchor = document.createElement("a");
         
@@ -889,14 +959,6 @@ function getImageLayout(fileEntry = null) {
     }
 
     return "default";
-}
-
-/**
- * Gets the selected paper size dimensions in points
- * @returns {number[]} [width, height] in points
- */
-function getSelectedPaperSize() {
-    return getSelectedPaperSizePoints();
 }
 
 /**

@@ -378,16 +378,11 @@ class CardDragManager {
         });
     }
 
-    animateClickReorder(cardIndex) {
-        if (!this.onReorder) {
+    animateClickReorder(targetCard, move) {
+        if (!targetCard || targetCard.dataset.reordering) {
             return;
         }
-
-        const cards = this.getCards();
-        const targetCard = cards[cardIndex];
-        if (!targetCard) {
-            return;
-        }
+        targetCard.dataset.reordering = 'true';
 
         targetCard.style.transition = 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.25s ease, filter 0.25s ease';
         targetCard.style.transform = 'scale(1.08) translateY(-2px)';
@@ -404,10 +399,8 @@ class CardDragManager {
             targetCard.style.outline = '';
             targetCard.style.outlineOffset = '';
 
-            const lastIndex = cards.length - 1;
-            if (cardIndex !== lastIndex) {
-                this.animateReorder(cardIndex, lastIndex);
-            }
+            delete targetCard.dataset.reordering;
+            move();
 
             window.setTimeout(() => {
                 targetCard.style.transition = '';

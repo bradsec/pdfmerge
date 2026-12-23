@@ -251,7 +251,12 @@ async function renderPreview() {
                 currentPage = knownTotal;
                 updateNav();
                 schedule(0);
+                return;
             }
+            aside.classList.add('is-stale');
+            setNote(problemNote || (result.failedFiles.length
+                ? `Could not read: ${result.failedFiles.join(', ')}.`
+                : 'Preview unavailable for the current files.'));
             return;
         }
         canvas.setAttribute('role', 'img');
@@ -278,7 +283,7 @@ async function renderPreview() {
         if (error?.name === 'AbortError' || signal.aborted) return;
         console.error('Preview failed:', error);
         aside.classList.add('is-stale');
-        setNote('Preview unavailable for the current files.');
+        setNote(error?.name === 'SettingsError' ? error.message : 'Preview unavailable for the current files.');
     } finally {
         if (run === generation) aside.removeAttribute('aria-busy');
     }
@@ -371,7 +376,7 @@ async function renderViewer(anchor = null) {
     } catch (error) {
         if (error?.name === 'AbortError' || signal.aborted) return;
         console.error('Viewer failed:', error);
-        setViewerStatus(status, 'Page unavailable for the current files.');
+        setViewerStatus(status, error?.name === 'SettingsError' ? error.message : 'Page unavailable for the current files.');
     } finally {
         if (run === viewerGeneration) dialog.removeAttribute('aria-busy');
     }

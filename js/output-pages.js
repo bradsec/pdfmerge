@@ -209,8 +209,3 @@ export function getTextBox(placement, textWidth, fontSize) {
         width: textWidth + 6, height: fontSize + 6, rotation: placement.rotation
     };
 }
-
-export function getPageNumberPlacement(cropBox, angle, position, textWidth, fontSize) {
-    const [edge, align] = position.split('-');
-    return getTextPlacement(cropBox, angle, edge, align, textWidth, fontSize);
-}

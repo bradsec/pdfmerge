@@ -8,6 +8,7 @@ const vendor = { exports: {} };
 const loadVendor = runInThisContext(`(function (exports, module) { ${readFileSync(new URL('../js/vendor/pdf-lib.min.js', import.meta.url), 'utf8')} })`);
 loadVendor(vendor.exports, vendor);
 globalThis.PDFLib = vendor.exports;
+const { PDFLib } = globalThis;
 globalThis.fontkit = {};
 let removeMetadata = true;
 const imageControls = new Map();
@@ -204,4 +205,127 @@ test('a page window honours page ranges, including reordered and repeated pages'
     const slice = await buildOutputDocument({ files: [pdf], pageWindow: { from: 2, to: 3 } });
     assert.equal(slice.pdfDoc.getPageCount(), 1);
     assert.ok(isLandscape(slice.pdfDoc.getPage(0)));
+});
+
+async function pdfCard(doc, pageRange = '') {
+    const bytes = await doc.save();
+    return { name: 'sample.pdf', extension: 'pdf', pageRange, file: new File([bytes], 'sample.pdf') };
+}
+
+test('a run keeps the original paper, rotation, range and metadata setting across reads', async () => {
+    const doc = await PDFLib.PDFDocument.create();
+    doc.addPage([400, 600]);
+    doc.addPage([600, 400]);
+    const card = await pdfCard(doc, '1');
+    removeMetadata = true;
+    const run = buildOutputDocument({ files: [card, { type: 'blank', name: 'Blank' }] });
+    card.rotation = 90;
+    card.pageRange = '2';
+    imageControls.set('paper-size-select', { value: 'Letter' });
+    removeMetadata = false;
+    try {
+        const { pdfDoc } = await run;
+        assert.deepEqual(pdfDoc.getPages().map(p => [Math.round(p.getWidth()), p.getRotation().angle]), [[595, 0], [595, 0]]);
+        assert.equal(pdfDoc.getInfoDict().has(PDFLib.PDFName.of('Producer')), false);
+    } finally {
+        imageControls.delete('paper-size-select');
+        removeMetadata = true;
+    }
+});
+
+test('metadata removal covers nested dictionaries and streams and sweeps their private data', async () => {
+    const source = await PDFLib.PDFDocument.create();
+    const page = source.addPage();
+    const c = source.context;
+    const privateData = { Metadata: c.register(c.stream('XMP')), PieceInfo: { App: c.register(c.stream('private')) } };
+    page.node.set(PDFLib.PDFName.of('Contents'), c.register(c.stream('/Image Do /Metadata Do')));
+    page.node.set(PDFLib.PDFName.of('Resources'), c.obj({ ...privateData,
+        XObject: { Image: c.register(c.stream('data', { ...privateData, Type: 'XObject', Subtype: 'Image' })),
+            Metadata: c.register(c.stream('logo', { Type: 'XObject', Subtype: 'Image' })) } }));
+    const entry = await pdfCard(source);
+    try {
+        for (const enabled of [false, true]) {
+            removeMetadata = enabled;
+            const { pdfDoc } = await buildOutputDocument({ files: [entry] });
+            const saved = await PDFLib.PDFDocument.load(await pdfDoc.save());
+            const resources = saved.getPage(0).node.Resources();
+            const stream = resources.lookup(PDFLib.PDFName.of('XObject')).lookup(PDFLib.PDFName.of('Image'));
+            assert.ok(resources.lookup(PDFLib.PDFName.of('XObject')).has(PDFLib.PDFName.of('Metadata')), 'an image may be named Metadata');
+            for (const dict of [resources, stream.dict]) {
+                for (const key of ['Metadata', 'PieceInfo']) assert.equal(dict.has(PDFLib.PDFName.of(key)), !enabled);
+            }
+            const data = saved.context.enumerateIndirectObjects().filter(([, obj]) => obj instanceof PDFLib.PDFRawStream)
+                .map(([, obj]) => Buffer.from(PDFLib.decodePDFRawStream(obj).decode()).toString());
+            assert.equal(data.includes('XMP'), !enabled);
+            assert.equal(data.includes('private'), !enabled);
+        }
+    } finally {
+        removeMetadata = true;
+    }
+});
+
+test('resizing clips to the media and crop intersection and drops invisible annotations', async () => {
+    const doc = await PDFLib.PDFDocument.create();
+    for (const crop of [null, [0, 0, 400, 400], [0, 0, 400, 470], [100, 0, 400, 400]]) {
+        const page = doc.addPage([400, 400]);
+        if (crop) page.setCropBox(...crop);
+        page.drawRectangle({ x: 20, y: 410, width: 40, height: 30 });
+        page.node.addAnnot(doc.context.register(doc.context.obj({ Type: 'Annot', Subtype: 'Square', Rect: [10, 410, 50, 430] })));
+    }
+    const { pdfDoc } = await buildOutputDocument({ files: [await pdfCard(doc)] });
+    const saved = await PDFLib.PDFDocument.load(await pdfDoc.save());
+    assert.equal(saved.getPageCount(), 4);
+    for (const [i, page] of saved.getPages().entries()) {
+        const streams = page.node.Contents().asArray().map(ref =>
+            Buffer.from(PDFLib.decodePDFRawStream(saved.context.lookup(ref)).decode()).toString()).join('\n');
+        assert.ok(streams.includes(i === 3 ? '100 0 300 400 re\nW' : '0 0 400 400 re\nW'));
+        assert.equal(page.node.Annots()?.size() ?? 0, 0);
+    }
+});
+
+test('UserUnit is normalized alongside duplex padding', async () => {
+    const doc = await PDFLib.PDFDocument.create();
+    doc.addPage([300, 400]).node.set(PDFLib.PDFName.of('UserUnit'), doc.context.obj(2));
+    imageControls.set('duplex-padding', { checked: true });
+    try {
+        const { pdfDoc } = await buildOutputDocument({ files: [await pdfCard(doc), { type: 'blank', name: 'Blank' }] });
+        const pages = pdfDoc.getPages();
+        assert.equal(pages.length, 3);
+        assert.deepEqual(pages.map(p => p.getWidth() * (p.node.lookup(PDFLib.PDFName.of('UserUnit'))?.asNumber() ?? 1)),
+            Array(3).fill(pages[1].getWidth()));
+    } finally {
+        imageControls.delete('duplex-padding');
+    }
+});
+
+for (const problem of ['overlap', 'last page number']) {
+    test(`page text rejects ${problem} after laying out the selected pages`, async t => {
+        const fonts = { exports: {} };
+        runInThisContext(`(function (exports, module) { ${readFileSync(new URL('../js/vendor/fontkit.umd.min.js', import.meta.url), 'utf8')} })`)(fonts.exports, fonts);
+        const oldFontkit = globalThis.fontkit;
+        globalThis.fontkit = fonts.exports;
+        t.mock.method(globalThis, 'fetch', async path => new Response(readFileSync(new URL('../' + path, import.meta.url))));
+        const settings = {
+            'add-page-numbers': true, 'page-number-format': '{n}', 'page-number-position': 'bottom-centre',
+            'page-number-start': problem === 'overlap' ? '1' : String(Number.MAX_SAFE_INTEGER),
+            'add-footer-text': problem === 'overlap', 'footer-text-template': 'W'.repeat(40),
+            'footer-text-alignment': 'left', 'footer-margin': '8.5', 'page-number-margin': '8.5'
+        };
+        for (const [id, value] of Object.entries(settings)) imageControls.set(id, { checked: value === true, value });
+        try {
+            const files = Array(3).fill({ type: 'blank', name: 'Blank' });
+            await assert.rejects(buildOutputDocument({ files }), new RegExp(problem, 'i'));
+        } finally {
+            globalThis.fontkit = oldFontkit;
+            for (const id of Object.keys(settings)) imageControls.delete(id);
+        }
+    });
+}
+
+test('a damaged Annots entry does not fail an unscaled page', async () => {
+    const doc = await PDFLib.PDFDocument.create();
+    doc.addPage([595.28, 841.89]).node.set(PDFLib.PDFName.of('Annots'), doc.context.register(doc.context.obj({})));
+    const { pdfDoc, failedFiles } = await buildOutputDocument({ files: [await pdfCard(doc)] });
+    assert.deepEqual(failedFiles, []);
+    assert.equal(pdfDoc.getPageCount(), 1);
 });

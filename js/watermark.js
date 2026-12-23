@@ -24,26 +24,37 @@ function getPageContentBounds(page) {
     };
 }
 
-function addWatermarkToPage(page, text, font) {
+function getWatermarkOptions() {
+    const type = getWatermarkType();
+    const options = {
+        type,
+        opacity: clampNumber(DOMCache.getElementById('watermark-opacity').value, 0, 1, 0.5),
+        rotation: clampNumber(DOMCache.getElementById('watermark-rotation').value, -180, 180, type === 'image' ? 0 : -45),
+        tiled: DOMCache.getElementById('watermark-tiled').checked,
+        style: getTextStyle('watermark')
+    };
+    if (type === 'image') {
+        return {
+            ...options,
+            image: watermarkImage,
+            widthPercent: clampNumber(DOMCache.getElementById('watermark-image-width').value, 5, 100, 30),
+            margin: clampNumber(DOMCache.getElementById('watermark-margin').value, 0, 50, 8.5) * 72 / 25.4,
+            position: DOMCache.getElementById('watermark-position').value
+        };
+    }
+    const scale = parseFloat(DOMCache.getElementById('watermark-scale').value);
+    return {
+        ...options,
+        color: hexToRgb(DOMCache.getElementById('watermark-color').value || '#000000'),
+        scale: isNaN(scale) ? 1.0 : scale,
+        paperSize: getSelectedPaperSizePoints()
+    };
+}
+
+function addWatermarkToPage(page, text, font, options = getWatermarkOptions()) {
     if (!text || !text.trim()) {
         return;
     }
-
-    const watermarkColor = DOMCache.getElementById("watermark-color").value || "#000000";
-    const watermarkOpacity = clampNumber(DOMCache.getElementById("watermark-opacity").value, 0, 1, 0.5);
-    const watermarkRotation = (() => {
-        const value = parseFloat(DOMCache.getElementById("watermark-rotation").value);
-        return isNaN(value) ? -45 : value;
-    })();
-    const watermarkScale = (() => {
-        const value = parseFloat(DOMCache.getElementById("watermark-scale").value);
-        return isNaN(value) ? 1.0 : value;
-    })();
-    const watermarkTiled = DOMCache.getElementById("watermark-tiled").checked;
-    const style = getTextStyle('watermark');
-    
-    const { r, g, b } = hexToRgb(watermarkColor);
-    const opacity = watermarkOpacity;
 
     const contentBounds = getPageContentBounds(page);
     const pageRotation = contentBounds.pageRotation;
@@ -51,27 +62,12 @@ function addWatermarkToPage(page, text, font) {
 
     // Adjust watermark angle so it appears at the intended angle to the viewer
     // regardless of the page's display rotation.
-    const adjustedRotation = watermarkRotation + pageRotation;
-
-    if (watermarkTiled) {
-        addTiledWatermark(page, text, font, contentBounds, {
-            color: { r, g, b },
-            opacity,
-            rotation: adjustedRotation,
-            scale: watermarkScale,
-            pageTransform,
-            style
-        });
-    } else {
-        addSingleWatermark(page, text, font, contentBounds, {
-            color: { r, g, b },
-            opacity,
-            rotation: adjustedRotation,
-            scale: watermarkScale,
-            pageTransform,
-            style
-        });
-    }
+    const draw = options.tiled ? addTiledWatermark : addSingleWatermark;
+    draw(page, text, font, contentBounds, {
+        ...options,
+        rotation: options.rotation + pageRotation,
+        pageTransform
+    });
 }
 
 function addSingleWatermark(page, text, font, contentBounds, options) {
@@ -80,7 +76,7 @@ function addSingleWatermark(page, text, font, contentBounds, options) {
         font,
         contentBounds,
         options.scale,
-        getSelectedPaperSizePoints()
+        options.paperSize
     );
     const fontSize = fitWatermarkFontSizeToPage(
         text,
@@ -251,7 +247,7 @@ function addTiledWatermark(page, text, font, contentBounds, options) {
         font,
         contentBounds,
         options.scale,
-        getSelectedPaperSizePoints()
+        options.paperSize
     );
     const baseFontSize = fitWatermarkFontSizeToPage(
         text,
@@ -504,21 +500,64 @@ function getRotatedImageOrigin(centreX, centreY, width, height, rotationDegrees)
     };
 }
 
-async function embedWatermarkImage(pdfDoc) {
-    if (!watermarkImage) return null;
-    return watermarkImage.kind === 'png'
-        ? pdfDoc.embedPng(watermarkImage.bytes)
-        : pdfDoc.embedJpg(watermarkImage.bytes);
+// Tables, frame and scan headers: the segments that hold the image itself.
+function isImageSegment(code) {
+    return (code >= 0xc0 && code <= 0xcf) || (code >= 0xda && code <= 0xdd);
 }
 
-function addImageWatermarkToPage(page, image) {
-    const opacity = clampNumber(DOMCache.getElementById('watermark-opacity').value, 0, 1, 0.5);
-    const rotation = clampNumber(DOMCache.getElementById('watermark-rotation').value, -180, 180, 0);
-    const widthPercent = clampNumber(DOMCache.getElementById('watermark-image-width').value, 5, 100, 30);
-    const margin = clampNumber(DOMCache.getElementById('watermark-margin').value, 0, 50, 8.5) * 72 / 25.4;
-    const tiled = DOMCache.getElementById('watermark-tiled').checked;
-    const position = DOMCache.getElementById('watermark-position').value;
+// pdf-lib embeds the encoded pixels as-is. Keep the scan data and colour
+// markers intact so stripping EXIF does not rotate or recompress the watermark.
+// Damaged data is kept, because many viewers can still show such an image.
+function stripJpegMetadata(bytes) {
+    const parts = [];
+    let start = 0;
+    let offset = 2;
+    let inScan = false;
+    while (offset < bytes.length) {
+        const marker = bytes.indexOf(0xff, offset);
+        if (marker < 0) break;
+        offset = marker + 1;
+        while (bytes[offset] === 0xff) offset++;
+        const code = bytes[offset++];
+        if (code === 0xd9) {
+            parts.push(bytes.subarray(start, offset));
+            start = bytes.length;
+            break;
+        }
+        // Stuffed bytes and restart markers inside a scan have no length.
+        if (code === 0 || code === 1 || (code >= 0xd0 && code <= 0xd7)) continue;
+        const end = offset + bytes[offset] * 256 + bytes[offset + 1];
+        const valid = end >= offset + 2 && end <= bytes.length;
+        const isMetadata = code === 0xe1 || code === 0xed;
+        if (valid) offset = end;
+        else if (isMetadata && !inScan) {
+            // The length is wrong, so drop everything up to the next image segment.
+            while (offset < bytes.length && !(bytes[offset] === 0xff && isImageSegment(bytes[offset + 1]))) offset++;
+        }
+        if (isMetadata && (valid || !inScan)) {
+            parts.push(bytes.subarray(start, marker));
+            start = offset;
+        }
+        inScan ||= code === 0xda;
+    }
+    parts.push(bytes.subarray(start));
+    const clean = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+    let written = 0;
+    for (const part of parts) {
+        clean.set(part, written);
+        written += part.length;
+    }
+    return clean;
+}
 
+async function embedWatermarkImage(pdfDoc, image = watermarkImage, removeMetadata = false) {
+    if (!image) return null;
+    if (image.kind === 'png') return pdfDoc.embedPng(image.bytes);
+    return pdfDoc.embedJpg(removeMetadata ? stripJpegMetadata(image.bytes) : image.bytes);
+}
+
+function addImageWatermarkToPage(page, image, options = getWatermarkOptions()) {
+    const { opacity, rotation, widthPercent, margin, tiled, position } = options;
     const box = page.getCropBox();
     const pageRotation = ((page.getRotation().angle % 360) + 360) % 360;
     const visibleWidth = pageRotation % 180 ? box.height : box.width;
@@ -540,27 +579,6 @@ function addImageWatermarkToPage(page, image) {
             rotate: PDFLib.degrees(drawRotation), opacity
         });
     }
-}
-
-async function setWatermarkImageFile(file, status) {
-    watermarkImage = null;
-    if (!file) {
-        status.textContent = 'No image chosen. The image stays in this tab and is never uploaded or saved.';
-        return false;
-    }
-    if (file.size > IMAGE_WATERMARK_MAX_BYTES) {
-        status.textContent = 'Image is larger than 10 MB. Choose a smaller PNG or JPG.';
-        return false;
-    }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const kind = detectWatermarkImageKind(bytes);
-    if (!kind) {
-        status.textContent = 'This file is not a PNG or JPG image.';
-        return false;
-    }
-    watermarkImage = { bytes, kind };
-    status.textContent = `${file.name} (${kind.toUpperCase()}). Kept in this tab only.`;
-    return true;
 }
 
 /**
@@ -658,14 +676,33 @@ function initWatermarkControls() {
 
     const imageInput = DOMCache.getElementById('watermark-image');
     const status = DOMCache.getElementById('watermark-image-status');
+    let selection = 0;
     imageInput?.addEventListener('change', async () => {
-        try {
-            const valid = await setWatermarkImageFile(imageInput.files[0], status);
-            if (!valid) imageInput.value = '';
-        } catch (error) {
-            console.error('Failed to read watermark image:', error);
-            status.textContent = 'Could not read this image.';
+        const current = ++selection;
+        const file = imageInput.files[0];
+        watermarkImage = null;
+        if (!file) {
+            status.textContent = 'No image chosen. The image stays in this tab and is never uploaded or saved.';
+        } else if (file.size > IMAGE_WATERMARK_MAX_BYTES) {
+            status.textContent = 'Image is larger than 10 MB. Choose a smaller PNG or JPG.';
+        } else {
+            try {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                if (current !== selection) return;
+                const kind = detectWatermarkImageKind(bytes);
+                if (kind) {
+                    watermarkImage = { bytes, kind };
+                    status.textContent = `${file.name} (${kind.toUpperCase()}). Kept in this tab only.`;
+                } else {
+                    status.textContent = 'This file is not a PNG or JPG image.';
+                }
+            } catch (error) {
+                if (current !== selection) return;
+                console.error('Failed to read watermark image:', error);
+                status.textContent = 'Could not read this image.';
+            }
         }
+        if (!watermarkImage) imageInput.value = '';
         // The preview listens for changes; signal once the bytes are ready.
         imageInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
@@ -678,6 +715,7 @@ export {
     embedWatermarkImage,
     getImageWatermarkCentres,
     getRotatedImageOrigin,
+    getWatermarkOptions,
     getWatermarkType,
     hasWatermarkImage,
     visibleToUserPoint,
