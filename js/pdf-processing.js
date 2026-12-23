@@ -14,7 +14,8 @@ import {
 import { resizeImageAndConvertToJPEG } from './image-processing.js?v=1.5.1';
 import { getSelectedPaperSizePoints } from './paper-size.js?v=1.5.1';
 import { parsePageRangeSelection } from './page-range.js?v=1.5.1';
-import { createPageCopy, pruneOutput, resolvePageLinks, validatePageTree } from './pdf-copy.js?v=1.5.1';
+import { createPageCopy, findUnreadableFiles, pruneOutput, resolvePageLinks, validatePageTree } from './pdf-copy.js?v=1.5.1';
+import { buildForm } from './pdf-form.js?v=1.5.1';
 import { planOutputPages } from './output-count.js?v=1.5.1';
 import { needsDuplexPadding, formatPageNumber, parseExifDateTime, getTextPlacement, getTextBox, parsePageNumberStart, parsePageNumberTemplate, parseTextMargin, mmToPt, fitPageNumberSize, truncateLabel, getTextOverlap, needsNumberingStart, shouldDrawOnPage, getImagePageMargins, getImagePlacement } from './output-pages.js?v=1.5.1';
 
@@ -167,7 +168,7 @@ async function convertToPDF() {
             return;
         }
 
-        const { pdfDoc, successfulFiles, failedFiles, unsupportedTemplate, replacedFileGlyph } = await buildOutputDocument({
+        const { pdfDoc, successfulFiles, failedFiles, unsupportedTemplate, replacedFileGlyph, unreadableFiles } = await buildOutputDocument({
             files, options, signal, mergeDate,
             onProgress(processedFiles, totalFiles) {
                 throwIfAborted(signal);
@@ -187,6 +188,9 @@ async function convertToPDF() {
             DOMCache.getElementById("tool-status").textContent = message;
             displayFlashMessage(message, 'danger');
             return;
+        }
+        if (unreadableFiles.length) {
+            displayFlashMessage(`Some pages could not be checked, so images from pages you left out may still be inside the merged file: ${unreadableFiles.join(', ')}`, 'warning', 15000);
         }
         if (replacedFileGlyph) displayFlashMessage('Some file name characters were replaced with ? in page text.', 'warning');
 
@@ -314,18 +318,28 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
     }
     throwIfAborted(signal);
     await resolvePageLinks(ctx.pdfCards, getSourceMetadata);
+    buildForm(ctx.pdfCards, pdfDoc);
+    const unreadableFiles = preview ? [] : await findUnreadableFiles(ctx.pdfCards, getSourceMetadata);
     const firstPageIndex = ctx.from;
 
     throwIfAborted(signal);
     if (watermarkImage) {
-        pdfDoc.getPages().forEach(page => addImageWatermarkToPage(page, watermarkImage, watermark));
+        const pause = createPause(ctx);
+        for (const page of pdfDoc.getPages()) {
+            await pause();
+            addImageWatermarkToPage(page, watermarkImage, watermark);
+        }
     } else if (textWatermark) {
         const canDraw = watermarkFont.embedder?.font?.hasGlyphForCodePoint?.bind(watermarkFont.embedder.font);
         if (canDraw && Array.from(watermarkText).some(char => !canDraw(char.codePointAt(0)))) {
             return { pdfDoc, pageFiles, failedFiles, unsupportedTemplate: 'watermark',
                 replacedFileGlyph: false, firstPageIndex };
         }
-        pdfDoc.getPages().forEach(page => addWatermarkToPage(page, watermarkText, watermarkFont, watermark));
+        const pause = createPause(ctx);
+        for (const page of pdfDoc.getPages()) {
+            await pause();
+            addWatermarkToPage(page, watermarkText, watermarkFont, watermark);
+        }
     }
 
     let replacedFileGlyph = false;
@@ -353,7 +367,7 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
         throwIfAborted(signal);
         // Images count in card order, so a preview window numbers them as the full merge does.
         const imageNumbers = new Map(files.filter(isImageEntry).map((entry, index) => [entry, index + 1]));
-        pages.forEach((page, index) => {
+        const drawPageText = (page, index) => {
             const activeItems = drawableItems.filter(item =>
                 shouldDrawOnPage(firstPageIndex + index, item.skipFirst));
             if (!activeItems.length) return;
@@ -414,7 +428,12 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
                     color: PDFLib.rgb(item.color.r, item.color.g, item.color.b)
                 });
             });
-        });
+        };
+        const pause = createPause(ctx);
+        for (const [index, page] of pages.entries()) {
+            await pause();
+            drawPageText(page, index);
+        }
     }
     throwIfAborted(signal);
     if (removeMetadata) {
@@ -426,7 +445,8 @@ export async function buildOutputDocument({ files = selectedFiles, maxPages = In
     await pdfDoc.flush();
     throwIfAborted(signal);
     pruneOutput(pdfDoc.context, removeMetadata);
-    return { pdfDoc, pageFiles, failedFiles, successfulFiles, replacedFileGlyph, firstPageIndex };
+    return { pdfDoc, pageFiles, failedFiles, successfulFiles, replacedFileGlyph, firstPageIndex,
+        unreadableFiles };
 }
 
 function isImageEntry(fileEntry) {
@@ -613,6 +633,21 @@ async function loadSourcePdf(fileEntry, signal, cache) {
     return loading;
 }
 
+// Call before each page of a long loop. Lets Cancel and the progress timeout
+// work; a pause per page would be slow in a background tab.
+function createPause({ signal, reportProgress }) {
+    let count = 0;
+    let batchStart = Date.now();
+    return async () => {
+        if (count++ && (count % 100 === 0 || Date.now() - batchStart > 250)) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            throwIfAborted(signal);
+            reportProgress();
+            batchStart = Date.now();
+        }
+    };
+}
+
 async function processPdfFile(fileEntry, ctx, skip, limit, dropLeading) {
     const { pdfDoc, signal, pdfCards, options } = ctx;
     try {
@@ -624,16 +659,11 @@ async function processPdfFile(fileEntry, ctx, skip, limit, dropLeading) {
         const selectedPageIndices = getSelectedPageIndicesForFile(fileEntry, existingPdfDoc.getPageCount());
         const pagesToCopy = (selectedPageIndices ?? existingPdfDoc.getPageIndices()).slice(skip, skip + limit);
         
-        const { copyPage, links, targets } = createPageCopy(existingPdfDoc, pdfDoc);
+        const { copyPage, card } = createPageCopy(existingPdfDoc, pdfDoc);
         const [targetWidth, targetHeight] = options.paperSize;
-        let batchStart = Date.now();
-        for (const [index, pageIndex] of pagesToCopy.entries()) {
-            if (index && (index % 100 === 0 || Date.now() - batchStart > 250)) {
-                await new Promise(resolve => setTimeout(resolve, 0));
-                throwIfAborted(signal);
-                ctx.reportProgress();
-                batchStart = Date.now();
-            }
+        const pause = createPause(ctx);
+        for (const pageIndex of pagesToCopy) {
+            await pause();
             const original = existingPdfDoc.getPage(pageIndex);
             const cropBox = visiblePageBox(original);
             const page = copyPage(original, cropBox);
@@ -673,7 +703,7 @@ async function processPdfFile(fileEntry, ctx, skip, limit, dropLeading) {
                 page.setRotation(PDFLib.degrees((current + fileEntry.rotation) % 360));
             }
         }
-        if (!dropLeading) pdfCards.push({ fileEntry, links, targets });
+        if (!dropLeading) pdfCards.push({ fileEntry, pageIndices: pagesToCopy, ...card });
     } catch (error) {
         if (error.name === 'AbortError') throw error;
         console.error(`Failed to process PDF file ${fileEntry.name}:`, error);

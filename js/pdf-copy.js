@@ -68,6 +68,10 @@ function isPageOwned(obj) {
         ((title instanceof PDFString || title instanceof PDFHexString) && get('Kids') instanceof PDFArray);
 }
 
+// Article threads are not kept, so a jump to one has no target. The others act
+// on a whole form, which after a merge holds the fields of every file.
+const DROPPED_ACTIONS = ['Thread', 'SubmitForm', 'ResetForm', 'ImportData'];
+
 // Page and annotation references are local to a card. Copy only their owned
 // data, then reconnect links once all successful cards have their final refs.
 export function createPageCopy(source, output) {
@@ -93,6 +97,7 @@ export function createPageCopy(source, output) {
     let names;
     const targets = new Map();
     const links = [];
+    const widgets = [];
 
     function copyPage(original, box) {
         const leaf = original.node.clone();
@@ -123,8 +128,8 @@ export function createPageCopy(source, output) {
             const action = annot.lookup(key('A'));
             const type = action instanceof PDFDict ? action.lookup(key('S')) : null;
             const goTo = type === key('GoTo');
-            // Article threads are not kept, so a jump to one has no target.
-            if (type && !goTo && type !== key('Thread')) {
+            const isButtonScript = type === key('JavaScript') && annot.lookup(key('Subtype')) === key('Widget');
+            if (type && !goTo && !isButtonScript && !DROPPED_ACTIONS.some(name => type === key(name))) {
                 const copy = action.clone();
                 copy.delete(key('Next'));
                 clean.set(key('A'), copy);
@@ -150,6 +155,7 @@ export function createPageCopy(source, output) {
             }
             if (annot.has(key('P'))) copy.set(key('P'), page.ref);
             copies.set(annotations.get(i), { annot, copy, ref });
+            if (annot.lookup(key('Subtype')) === key('Widget')) widgets.push({ annot, copy, ref });
         }
         // Popups, notes and replies point at each other; keep them on the copies.
         for (const { annot, copy } of copies.values()) {
@@ -161,18 +167,46 @@ export function createPageCopy(source, output) {
         if (annotations) node.set(key('Annots'), context.obj(Array.from(copies.values(), item => item.ref)));
         return page;
     }
-    return { copyPage, targets, links };
+    // Unreadable content keeps all its resources. True when these include an
+    // image or form that a page outside `copied` also uses.
+    function mayKeepOmitted(copied) {
+        const kept = resourceFilter.unfilteredObjects();
+        return kept.size > 0 && source.getPages().some((page, index) => {
+            const resources = copied.has(index) ? null
+                : source.context.lookup(page.node.getInheritableAttribute(key('Resources')));
+            const xobjects = resources instanceof PDFDict ? resources.lookup(key('XObject')) : null;
+            return xobjects instanceof PDFDict && xobjects.values().some(value => kept.has(source.context.lookup(value)));
+        });
+    }
+    return { copyPage, card: { targets, links, widgets, source, copier, mayKeepOmitted } };
+}
+
+// Adding the same PDF twice gives two File objects, so cards of one source are
+// matched by content, and only when that matters.
+async function isSameSource(a, b, getSourceMetadata) {
+    if (a.file === b.file) return true;
+    if (a.file.size !== b.file.size) return false;
+    const [first, second] = [await getSourceMetadata(a), await getSourceMetadata(b)];
+    return Boolean(first.hash) && first.hash === second.hash;
+}
+
+/** Names of files that may still hold images of pages that no card includes. */
+export async function findUnreadableFiles(cards, getSourceMetadata) {
+    const names = new Set();
+    for (const card of cards) {
+        if (!card.mayKeepOmitted(new Set(card.pageIndices))) continue;
+        const copied = new Set();
+        for (const other of cards) {
+            if (await isSameSource(card.fileEntry, other.fileEntry, getSourceMetadata)) {
+                other.pageIndices.forEach(index => copied.add(index));
+            }
+        }
+        if (card.mayKeepOmitted(copied)) names.add(card.fileEntry.name);
+    }
+    return [...names];
 }
 
 export async function resolvePageLinks(cards, getSourceMetadata) {
-    // Adding the same PDF twice gives two File objects, so cards of one source
-    // are matched by content, and only when a link target is on another card.
-    const isSameSource = async (a, b) => {
-        if (a.file === b.file) return true;
-        if (a.file.size !== b.file.size) return false;
-        const [first, second] = [await getSourceMetadata(a), await getSourceMetadata(b)];
-        return Boolean(first.hash) && first.hash === second.hash;
-    };
     for (const card of cards) {
         let siblings;
         for (const { page, copy, ref, goTo, target, view, self } of card.links) {
@@ -181,7 +215,7 @@ export async function resolvePageLinks(cards, getSourceMetadata) {
                 if (!siblings) {
                     siblings = [];
                     for (const other of cards) {
-                        if (other !== card && await isSameSource(card.fileEntry, other.fileEntry)) siblings.push(other);
+                        if (other !== card && await isSameSource(card.fileEntry, other.fileEntry, getSourceMetadata)) siblings.push(other);
                     }
                 }
                 output = siblings.find(other => other.targets.has(target))?.targets.get(target);

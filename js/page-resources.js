@@ -54,6 +54,7 @@ export function createResourceFilter(context, isPageOwned) {
     const tokenCache = new Map();
     const indexCache = new Map();
     const ownerCache = new Map();
+    const unfiltered = new Set();
 
     function tokens(stream) {
         if (!tokenCache.has(stream)) tokenCache.set(stream, nameTokens(decodeContent(stream)));
@@ -153,6 +154,7 @@ export function createResourceFilter(context, isPageOwned) {
         try {
             ({ kept } = runScan());
         } catch {
+            unfiltered.add(resources);
             return resources;
         }
         const filtered = resources.clone();
@@ -172,6 +174,13 @@ export function createResourceFilter(context, isPageOwned) {
     }
 
     return {
+        /** Images and forms in the dictionaries that had to be kept whole. */
+        unfilteredObjects() {
+            return new Set([...unfiltered].flatMap(resources => {
+                const xobjects = resources.lookup(key('XObject'));
+                return xobjects instanceof PDFDict ? xobjects.values().map(value => context.lookup(value)) : [];
+            }));
+        },
         /** Resources for one page, given its annotation appearances. */
         forPage(page, appearances) {
             const resources = page.getInheritableAttribute(key('Resources'));

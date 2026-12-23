@@ -107,3 +107,24 @@ for (const [name, [edit, content]] of Object.entries(uses)) {
         assert.ok((await merge([card('1')])).text.includes('OMITTED'));
     });
 }
+
+test('an unreadable page is reported only when it shares images with an omitted page', async () => {
+    const unreadable = ({ context, first }) => first.node.set(key('Contents'),
+        context.register(context.stream('??', { Filter: 'Unknown' })));
+    const report = async (edit, range) => (await buildOutputDocument({ files: [(await sharedResources(edit))(range)] })).unreadableFiles;
+    assert.deepEqual(await report(unreadable, '1'), ['shared.pdf']);
+    assert.deepEqual(await report(unreadable, '1,2'), []);
+    assert.deepEqual(await report(() => {}, '1'), []);
+    const card = await sharedResources(unreadable);
+    assert.deepEqual((await buildOutputDocument({ files: [card('1'), card('2')] })).unreadableFiles, [], 'the other card has the page');
+    // A malformed omitted page must not fail the file.
+    assert.deepEqual(await report(doc => {
+        unreadable(doc);
+        const { context } = doc;
+        const broken = PDFLib.PDFPageLeaf.fromMapWithContext(new Map([[key('Type'), key('Page')], [key('Resources'), context.obj([])]]), context);
+        const tree = context.lookup(doc.first.node.get(key('Parent')));
+        broken.set(key('Parent'), doc.first.node.get(key('Parent')));
+        tree.lookup(key('Kids')).push(context.register(broken));
+        tree.set(key('Count'), context.obj(3));
+    }, '1'), ['shared.pdf']);
+});
